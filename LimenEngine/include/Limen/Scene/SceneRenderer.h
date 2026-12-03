@@ -5,11 +5,13 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 
 #include <glm/vec4.hpp>
 #include <glm/mat4x4.hpp>
 #include "Limen/Core/Core.h"
 #include "Limen/Tool/LString.h"
+#include "Limen/Scene/SceneIdentity.h"
 
 namespace Limen
 {
@@ -57,6 +59,9 @@ namespace Limen
          */
         uint32_t ShadowMapResolution = 2048;
 
+        // 是否开启选择Editor的Outline
+        bool EnableSelectionOutline = false;
+
         // 用于日志、调试器和未来 GPU 标记的名称。
         LString DebugName = "Scene Renderer";
     };
@@ -101,6 +106,13 @@ namespace Limen
          * @param camera 本次渲染使用的相机。
          */
         void Render(const Scene& scene, const Camera& camera);
+
+        // 只在本次 Render 调用中借用需要描边的对象 ID。
+        void Render(
+            const Scene& scene,
+            const Camera& camera,
+            std::span<const SceneObjectID> outlinedObjects
+        );
 
         /**
          * @brief 修改内部 Framebuffer 的像素尺寸。
@@ -176,12 +188,26 @@ namespace Limen
             const DirectionalLight& directionalLight
         );
 
+        // 初始化Outliner选择的掩码
+        void InitSelectionMask();
+
+        bool RenderSelectionMask(
+            const Scene& scene,
+            const Camera& camera,
+            std::span<const SceneObjectID> outlinedObjects
+        );
+
     private:
         // 保存创建尺寸、MSAA采样数和清屏颜色
         SceneRendererSpecification m_Spec;
 
         // 当前视角的后处理曝光倍率，下一步才会传给Shader
         float m_Exposure = 1.0f;
+
+        // Pass 借用 FBO。把 Pass 声明在后面，确保它先析构。
+        Scope<Framebuffer> m_SelectionMaskFramebuffer;
+        Scope<RenderPass> m_SelectionMaskPass;
+        Ref<GraphicsPipeline> m_SelectionMaskPipeline;
 
         /**
          * 世界空间到平行光裁剪空间的变换矩阵。

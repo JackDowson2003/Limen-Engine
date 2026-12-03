@@ -54,6 +54,12 @@ namespace Limen
 
         // MTL中的Ns：Blinn-Phong高光指数。
         float Shininess = 32.0f;
+
+        // 切线空间法线的横向分量倍率。0 使用网格法线，1 保留贴图的原始强度。
+        float NormalStrength = 1.0f;
+
+        // Albedo 图案沿局部 U/V 移动的速度，单位为纹理周期/秒。
+        glm::vec2 AlbedoUVScroll{0.0f};
     };
 
     /**

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstddef>
 #include <locale>
 #include <sstream>
 #include <string_view>
@@ -18,45 +19,59 @@ namespace LimenEditor
         Scale
     };
 
-    // 输入三轴值，旋转单位为度。只有三个分量都有效才写入 Transform。
-    [[nodiscard]] inline bool TryApplyDetailsTransformInput(
+    inline constexpr std::size_t kDetailsTransformAxisCount = 3;
+
+    [[nodiscard]] inline glm::vec3 GetDetailsTransformValues(
         const DetailsTransformField field,
+        const Limen::SceneTransform &transform)
+    {
+        switch (field)
+        {
+            case DetailsTransformField::Location: return transform.Location;
+            case DetailsTransformField::Rotation: return glm::degrees(glm::eulerAngles(transform.Rotation));
+            case DetailsTransformField::Scale: return transform.Scale;
+        }
+        return {};
+    }
+
+    // 每次只提交一轴。旋转在 UI 中使用角度，场景仍然存储四元数。
+    [[nodiscard]] inline bool TryApplyDetailsTransformAxisInput(
+        const DetailsTransformField field,
+        const std::size_t axis,
         const std::string_view text,
         Limen::SceneTransform &transform)
     {
+        if (axis >= kDetailsTransformAxisCount)
+            return false;
+
         std::istringstream input{std::string(text)};
         input.imbue(std::locale::classic());
-        auto separator = [&input]()
-        {
-            const auto next = input.peek();
-            if (next != ',' && next != ' ' && next != '\t')
-                return false;
-            input >> std::ws;
-            if (input.peek() == ',')
-                input.get();
-            return true;
-        };
-
-        glm::vec3 value{};
-        if (!(input >> value.x) || !separator() || !(input >> value.y) ||
-            !separator() || !(input >> value.z))
+        float value = 0.0f;
+        if (!(input >> value) || !std::isfinite(value))
             return false;
         input >> std::ws;
-        if (!input.eof() || !std::isfinite(value.x) || !std::isfinite(value.y) || !std::isfinite(value.z))
+        if (!input.eof())
             return false;
 
+        const auto component = static_cast<glm::vec3::length_type>(axis);
         switch (field)
         {
             case DetailsTransformField::Location:
-                transform.Location = value;
+                transform.Location[component] = value;
                 return true;
             case DetailsTransformField::Rotation:
-                transform.Rotation = glm::quat(glm::radians(glm::vec3{
-                    std::remainder(value.x, 360.0f), std::remainder(value.y, 360.0f),
-                    std::remainder(value.z, 360.0f)}));
+            {
+                auto degrees = GetDetailsTransformValues(field, transform);
+                const float wrapped = std::remainder(value, 360.0f);
+                if (degrees[component] != value && degrees[component] != wrapped)
+                {
+                    degrees[component] = wrapped;
+                    transform.Rotation = glm::quat(glm::radians(degrees));
+                }
                 return true;
+            }
             case DetailsTransformField::Scale:
-                transform.Scale = value;
+                transform.Scale[component] = value;
                 return true;
         }
         return false;

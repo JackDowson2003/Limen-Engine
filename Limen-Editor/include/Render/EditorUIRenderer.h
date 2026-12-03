@@ -52,6 +52,7 @@ namespace LimenEditor
             const Limen::Texture2D &texture
         ) const;
 
+        // 绘制已经是显示编码的纹理：不做任何颜色空间转换，直接采样输出
         void DrawNativeTextureRect(const Limen::Window &window, const glm::vec2 &position,
                                    const glm::vec2 &size, std::uintptr_t textureHandle) const;
 

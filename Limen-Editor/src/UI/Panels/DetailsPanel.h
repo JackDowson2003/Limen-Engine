@@ -41,14 +41,15 @@ namespace LimenEditor
         [[nodiscard]] bool OnKeyTyped(char32_t codepoint);
         [[nodiscard]] bool IsEditing() const noexcept { return m_EditingObject.isValid(); }
         [[nodiscard]] bool CommitEdit(EditorSession &session);
+        void CancelEdit();
         void ResetHitAreas() noexcept;
 
     private:
-        void CancelEdit();
-        Limen::LStaticArray<UIRect, 3> m_TransformFields{};
+        // 按 Location、Rotation、Scale 的行顺序保存每个轴的命中区域。
+        Limen::LStaticArray<UIRect, 3 * kDetailsTransformAxisCount> m_TransformFields{};
         Limen::SceneObjectID m_PaintedObject{};
         Limen::SceneObjectID m_EditingObject{};
-        DetailsTransformField m_Field = DetailsTransformField::Location;
+        std::size_t m_ActiveTransformField = 0;
         std::string m_Draft;
         bool m_DraftSelected = false;
         bool m_InvalidDraft = false;

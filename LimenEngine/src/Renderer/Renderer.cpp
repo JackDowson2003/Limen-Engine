@@ -2,6 +2,7 @@
 // Created by chenlong on 2026/8/11.
 //
 #include <algorithm>
+#include <chrono>
 
 #include "Limen/Renderer/Renderer2D.h"
 #include "Limen/Renderer/Renderer.h"
@@ -30,6 +31,8 @@ namespace Limen
             bool IsActive = false;
             glm::mat4 ViewProjection{1.0f};
             glm::vec3 CameraPosition{0.0f};
+            // 当前场景提交期间共用的动画时间，单位为秒。
+            float RenderTimeSeconds = 0.0f;
             DirectionalLight MainDirectionalLight;
 
             // 当前活动场景的常量环境光。
@@ -104,6 +107,10 @@ namespace Limen
 
         g_SceneData.CameraPosition =
             camera.GetPosition();
+
+        const auto now = std::chrono::steady_clock::now();
+        static const auto firstSceneTime = now;
+        g_SceneData.RenderTimeSeconds = std::chrono::duration<float>(now - firstSceneTime).count();
 
         g_SceneData.SceneAmbientLight =
             ambientLight;
@@ -343,7 +350,8 @@ namespace Limen
         *
         * ViewProjection：当前场景相机；
         * Transform：当前绘制物体；
-        * CameraPosition：当前场景相机位置。
+        * CameraPosition：当前场景相机位置；
+        * RenderTimeSeconds：本次场景提交共用的动画时间。
         *
         * 放在Material::Bind()之后上传，可以保证Renderer拥有的
         * 每帧、每物体参数不会被材质参数意外覆盖。
@@ -362,6 +370,8 @@ namespace Limen
             "u_CameraPosition",
             g_SceneData.CameraPosition
         );
+
+        shader->SetFloat("u_RenderTimeSeconds", g_SceneData.RenderTimeSeconds);
 
         // 主场景顶点需要用它计算光源空间位置。
         shader->SetMat4(

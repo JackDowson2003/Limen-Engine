@@ -7,6 +7,8 @@ namespace LimenEditor
 {
     namespace
     {
+        NSTimer *s_DeferredCloseTimer;
+
         EditorSceneDialogResult RunScenePanel(
             NSSavePanel *panel,
             const std::filesystem::path &initialDirectory,
@@ -94,5 +96,35 @@ namespace LimenEditor
                 default: return EditorUnsavedSceneAction::Cancel;
             }
         }
+    }
+
+    void DeferEditorCloseRequest(std::function<void()> request)
+    {
+        // 文件面板或退出确认正在运行时保留当前操作，避免嵌套模态循环。
+        if (!request || s_DeferredCloseTimer || NSApp.modalWindow)
+            return;
+
+        @autoreleasepool
+        {
+            s_DeferredCloseTimer = [NSTimer timerWithTimeInterval:0.0
+                                                          repeats:NO
+                                                            block:^(NSTimer *timer)
+            {
+                if (s_DeferredCloseTimer != timer)
+                    return;
+                if (!NSApp.modalWindow)
+                    request();
+                if (s_DeferredCloseTimer == timer)
+                    s_DeferredCloseTimer = nil;
+            }];
+            // GLFW 最小化时仍驱动原生默认运行循环，关闭请求不依赖 Editor 每帧更新。
+            [NSRunLoop.mainRunLoop addTimer:s_DeferredCloseTimer forMode:NSDefaultRunLoopMode];
+        }
+    }
+
+    void CancelDeferredEditorCloseRequest()
+    {
+        [s_DeferredCloseTimer invalidate];
+        s_DeferredCloseTimer = nil;
     }
 }

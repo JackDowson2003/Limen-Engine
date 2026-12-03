@@ -56,9 +56,11 @@ namespace Limen
                     albedoTexture = std::move(loadedTexture);
             }
             material->SetTexture("u_AlbedoTexture", albedoTexture, 0);
+            material->SetFloat2("u_AlbedoUVScroll", slot.AlbedoUVScroll);
 
             // 默认使用近似保持原始法线方向的平坦法线纹理。
             Ref<Texture2D> normalTexture = flatNormalTexture;
+            float normalStrength = 1.0f;
 
             if (!slot.NormalTexturePath.empty())
             {
@@ -67,9 +69,13 @@ namespace Limen
 
                 // 加载成功时替换平坦法线纹理；失败时继续使用回退资源。
                 if (loadedTexture)
+                {
                     normalTexture = std::move(loadedTexture);
+                    normalStrength = slot.NormalStrength;
+                }
             }
             material->SetTexture("u_NormalTexture", normalTexture, 1);
+            material->SetFloat("u_NormalStrength", normalStrength);
 
             material->SetFloat3("u_AmbientReflectance", slot.AmbientReflectance);
             material->SetFloat3("u_DiffuseReflectance", slot.DiffuseReflectance);

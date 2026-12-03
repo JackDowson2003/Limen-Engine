@@ -43,6 +43,24 @@ namespace LimenEditor
         if (!command)
             return false;
 
+        if (key.GetKeyCode() == KeyCode::Z)
+        {
+            // Details 正在编辑草稿时，把按键交回面板
+            if (m_DetailsPanel.IsEditing())
+                return false;
+            if (key.IsRepeat())
+                return true;
+
+            const bool shift = Input::IsKeyPressed(KeyCode::LeftShift) || Input::IsKeyPressed(KeyCode::RightShift);
+            if (shift)
+                static_cast<void>(m_Session->RedoTransformEdit());
+            else
+                static_cast<void>(m_Session->UndoTransformEdit());
+
+            return true;
+
+        }
+
         SceneToolbarAction action;
         switch (key.GetKeyCode())
         {
@@ -160,12 +178,15 @@ namespace LimenEditor
         return false;
     }
 
-    void EditorUILayer::RunSceneAction(const SceneToolbarAction action, const Limen::AssetID sceneAsset)
+    bool EditorUILayer::BeginSceneAction()
     {
+        if (m_RunningSceneAction)
+            return false;
+
         if (!m_DetailsPanel.CommitEdit(*m_Session))
         {
             ShowStatus("Complete or cancel the transform edit first.", EditorStatusKind::Error);
-            return;
+            return false;
         }
         m_RunningSceneAction = true;
         // 模态面板可能接收原窗口的鼠标释放事件，先退出当前交互。
@@ -174,7 +195,25 @@ namespace LimenEditor
         ResetDragPreview();
         m_IsDraggingContentSplitter = false;
         m_IsDraggingDetailsSplitter = false;
+        return true;
+    }
 
+    bool EditorUILayer::TryConfirmClose()
+    {
+        if (!m_Session)
+            return true;
+        if (!BeginSceneAction())
+            return false;
+
+        const bool canClose = ConfirmSceneReplacement();
+        m_RunningSceneAction = false;
+        return canClose;
+    }
+
+    void EditorUILayer::RunSceneAction(const SceneToolbarAction action, const Limen::AssetID sceneAsset)
+    {
+        if (!BeginSceneAction())
+            return;
         switch (action)
         {
             case SceneToolbarAction::New:

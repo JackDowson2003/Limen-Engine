@@ -7,6 +7,7 @@
 #include "Project/EditorStartupScene.h"
 #include "UI/EditorUILayer.h"
 #include "UI/EditorNativeMenu.h"
+#include "UI/EditorSceneDialogs.h"
 
 namespace
 {
@@ -26,21 +27,53 @@ namespace
         {
             auto *uiLayer = new LimenEditor::EditorUILayer(m_Session);
             PushLayer(uiLayer);
+            GetWindow().SetEventCallback([this, uiLayer](Limen::Event &event)
+            {
+                if (m_CloseAccepted)
+                    return;
+
+                if (event.GetEventType() != Limen::EventType::WindowClose)
+                {
+                    OnEvent(event);
+                    return;
+                }
+
+                // 红色关闭按钮与 macOS Quit 共用窗口关闭事件。确认后才通知引擎停止主循环。
+                LimenEditor::DeferEditorCloseRequest([this, uiLayer]
+                {
+                    if (m_CloseAccepted || !uiLayer->TryConfirmClose())
+                        return;
+
+                    m_CloseAccepted = true;
+                    Limen::WindowCloseEvent accepted;
+                    OnEvent(accepted);
+                });
+            });
             LimenEditor::InstallEditorNativeMenu(
                 static_cast<bool>(m_Session),
-                [uiLayer](const LimenEditor::SceneToolbarAction action) { uiLayer->QueueSceneAction(action); },
-                [uiLayer] { static_cast<void>(uiLayer->DeleteSelection()); });
+                [this, uiLayer](const LimenEditor::SceneToolbarAction action)
+                {
+                    if (!m_CloseAccepted)
+                        uiLayer->QueueSceneAction(action);
+                },
+                [this, uiLayer]
+                {
+                    if (!m_CloseAccepted)
+                        static_cast<void>(uiLayer->DeleteSelection());
+                });
             if (!scenePath.empty())
                 uiLayer->OpenSceneFromPath(scenePath);
         }
 
         ~EditorApp() override
         {
+            LimenEditor::CancelDeferredEditorCloseRequest();
             LimenEditor::UninstallEditorNativeMenu();
         }
 
     private:
         Limen::Ref<LimenEditor::EditorSession> m_Session;
+        bool m_CloseAccepted = false;
     };
 }
 

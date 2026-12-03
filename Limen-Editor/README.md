@@ -10,7 +10,7 @@
 - 底部 **Content Drawer**、`Cmd/Ctrl+J` 或 `Ctrl+Space` 开关资源抽屉。点击目录卡片进入当前资产根下的目录，用 **Up** 返回上一级。已注册且存在的 OBJ 卡片可拖到视口中放置，双击场景卡片可打开关卡。
 - 视口上方的活动场景标签显示关卡名称和未保存标记 `*`。打开成功后，状态栏短暂显示 `Opened scene <名称>`。
 - 视口 **Frame** 或光标位于视口时按 `F`，按选中对象的世界包围盒取景。**Expand** 临时展开视口，**Restore** 或 `Esc` 恢复工作区。
-- 单选对象后，在 **Details** 点击 Location、Rotation 或 Scale 的数值字段，输入以逗号或空格分隔的三个数。旋转单位是度。`Enter` 应用，`Esc` 取消。
+- 单选对象后，在 **Details → Transform** 点击 Location、Rotation 或 Scale 下任意一个 X / Y / Z 数值框，输入这一轴的值。旋转单位是度。`Enter` 应用，`Esc` 取消，`Cmd/Ctrl+Z` 撤销，`Cmd/Ctrl+Shift+Z` 重做。
 - `LimenEditorUILayout` CPU 测试覆盖常规与放大窗口的布局比例、右侧总高、极矮窗口和矩形命中边界；它不替代窗口画面与输入验证。
 - `LimenOpenGLEditorUITextureTests` 使用非对称 RGBA 纹理与隐藏 OpenGL 窗口读回像素，验证 UV、sRGB、Alpha 以及逻辑尺寸到 2 倍帧缓冲尺寸的映射；这不是实际 Retina 显示器或可见 Editor 窗口的验收。
 
@@ -19,7 +19,8 @@
 打开项目后，可以通过窗口顶栏的 **File** 工具区或 macOS 菜单栏的 **File** 新建、打开、保存和另存为场景。快捷键分别是 `Cmd/Ctrl+N`、`Cmd/Ctrl+O`、`Cmd/Ctrl+S` 和 `Cmd/Ctrl+Shift+S`。macOS **Edit → Delete Selection** 删除当前选中的场景对象。
 
 - 第一次保存会弹出另存为对话框。保存成功后，Editor 使用该路径继续保存，并清除顶栏的 `*`。
-- 有未保存修改时，新建或打开场景会询问保存、放弃或取消。打开失败会保留活动场景、选择和文件路径。
+- 有未保存修改时，新建、打开场景、关闭窗口或使用 macOS `Cmd+Q` 会询问保存、放弃或取消。取消另存为或保存失败会保留窗口和活动场景。
+- 打开失败会保留活动场景、选择和文件路径。
 - 文件选择和确认对话框目前走 macOS 原生实现。
 
 在 CLion 的 `LimenEditor` Run Configuration 中，将 `--project` 开始的参数填入 **Program arguments**。Editor 读取项目目录下的 `Config/DefaultGame.toml`，通过 Asset Registry 找到并打开配置指定的场景。未设置启动场景的项目从空场景开始。
@@ -90,14 +91,14 @@ flowchart TB
 - 目前 [`Application`](../LimenEngine/include/Limen/Application/Application.h) 只持有一个 `Window`，主循环只轮询并呈现这一个窗口；多窗口宿主尚未实现。
 - Sandbox 的 [`ImGUILayer`](../LimenEngine/src/Editor/ImGui/ImGUILayer.cpp) 启用停靠，但关闭了多原生窗口。仅开启 ImGui 的多视口标志不能替代正式 Editor 的窗口、面板和状态所有权设计。
 - [`Example3DLayer`](../LimenSandBox/src/Example3DLayer.h) 将测试场景、`SceneRenderer` 与视口状态放在一个 Layer 中；正式 Editor 需要把跨面板共享的场景/选择状态与每个视口自己的状态分开。
-- 当前 [`SceneObjectHandle`](../LimenEngine/include/Limen/Scene/Scene.h) 已带 Generation，稳定身份由 `SceneObjectID` 承担。场景可通过窗口命令、项目启动配置或显式启动参数打开。关闭窗口时的未保存确认待完成。
+- 当前 [`SceneObjectHandle`](../LimenEngine/include/Limen/Scene/Scene.h) 已带 Generation，稳定身份由 `SceneObjectID` 承担。场景可通过窗口命令、项目启动配置或显式启动参数打开。关闭窗口及 macOS 退出已接入未保存确认。
 
 ## 接下来执行的顺序
 
 Editor 服务于根目录 [README 的 G0–G4 游戏交付主线](../README.md)，不是单独无限扩张的 UI 技术演示。每个节点都以真实项目数据和可重复操作验收：
 
 1. **G0：收稳最小 UI 路径。**用非对称 RGBA 图验证纹理 UV、颜色、Alpha、缩放与高 DPI；保留已有“松开才调整、区域可接近收起”的分隔条交互，并复验窗口缩放、非全屏最大化、最小化恢复及非零尺寸变化到下一次绘制之间的旧命中区域。让 `LimenEditor` 有显式构建/测试入口。
-2. **G1 项目、资产与场景（进行中）。**已接入项目启动场景、稳定 AssetID、Authoring 快照、场景文件序列化和 Editor 场景命令。接下来补齐关闭窗口时的未保存确认。
+2. **G1 项目、资产与场景（进行中）。**已接入项目启动场景、稳定 AssetID、Authoring 快照、场景文件序列化、Editor 场景命令和关闭时的未保存确认。
 3. **G2：做出可用的场景编辑器。**只补齐真实面板需要的文字、裁剪、焦点与事件路由；中央 Scene 视口消费 `SceneRenderer` 的最终颜色，按视口尺寸更新离屏目标与相机宽高比，并检查逻辑尺寸、帧缓冲像素尺寸及 GPU Context 生命周期。Hierarchy/Outliner、Inspector/Details、Content Browser 操作同一场景。加入 Picking、Transform 编辑、Undo/Redo、保存反馈；以“修改后关闭重开仍一致”验收。UI 不拥有或释放 Scene。
 4. **G3–G4：接入游戏工作流。**Play/Stop 使用隔离的运行世界，Editor 将构建/发布入口连接到独立 Player、C# 游戏脚本和 Cooker；游戏能力及发布包由引擎主线负责，Editor 不复制一套运行时。
 5. **后续工作区能力。**真实面板、输入焦点和资源生命周期稳定后，再做停靠、浮动原生窗口与独立于场景的布局持久化；多窗口共享同一个 Editor 会话，不是 G2 基本编辑闭环的前置条件。

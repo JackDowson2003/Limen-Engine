@@ -62,6 +62,9 @@ namespace LimenEditor
         void OpenSceneFromPath(const std::filesystem::path &path);
         void QueueSceneAction(SceneToolbarAction action, Limen::AssetID sceneAsset = {}) noexcept;
 
+        // 等原生关闭回调返回后在主线程调用。返回 false 时保留窗口与编辑会话。
+        [[nodiscard]] bool TryConfirmClose();
+
         bool DeleteSelection()
         {
             return m_Session && !m_RunningSceneAction && m_Session->DeleteSelectedObjects();
@@ -387,6 +390,7 @@ namespace LimenEditor
         void DrawAssetDragPreview(const Limen::Window &window) const;
         void LoadWorkspaceFont(std::string_view sceneLabel = {});
         void ActivateSelectedAsset();
+        [[nodiscard]] bool BeginSceneAction();
         void RunSceneAction(SceneToolbarAction action, Limen::AssetID sceneAsset);
         [[nodiscard]] std::filesystem::path PickSceneToOpen(Limen::AssetID sceneAsset);
         [[nodiscard]] std::filesystem::path GetSceneDialogDirectory() const;

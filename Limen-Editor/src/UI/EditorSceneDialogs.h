@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <functional>
 
 namespace LimenEditor
 {
@@ -29,4 +30,8 @@ namespace LimenEditor
     };
 
     [[nodiscard]] EditorUnsavedSceneAction ConfirmUnsavedScene();
+
+    // 将关闭请求交给原生主线程事件循环，等待窗口回调返回后再弹出确认框。
+    void DeferEditorCloseRequest(std::function<void()> request);
+    void CancelDeferredEditorCloseRequest();
 }

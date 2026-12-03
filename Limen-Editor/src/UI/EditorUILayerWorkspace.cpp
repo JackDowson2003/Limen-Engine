@@ -67,7 +67,7 @@ namespace LimenEditor
         std::string uiCharacters;
         for (char c = 32; c < 127; ++c)
             uiCharacters.push_back(c);
-        uiCharacters += "场景视图对象选择内容浏览器创建详情无";
+        uiCharacters += "场景视图对象选择内容浏览器创建详情无°";
         atlas->AddText(uiCharacters);
         if (m_Session)
             atlas->AddText(m_Session->GetConfiguration().DisplayName);
@@ -93,6 +93,7 @@ namespace LimenEditor
         const auto &layout = m_WorkspaceLayout;
         if (layout.Top.Width <= 0.0f || layout.Top.Height <= 0.0f)
         {
+            m_DetailsPanel.CancelEdit();
             ResetWorkspaceHitAreas();
             return;
         }
@@ -122,7 +123,10 @@ namespace LimenEditor
             if (layout.Inspector.Width > 0.0f && layout.Inspector.Height > 0.0f)
                 m_DetailsPanel.Draw(*m_Session, window, m_UIRenderer, *m_FontAtlas, m_Theme, layout.Inspector);
             else
+            {
+                m_DetailsPanel.CancelEdit();
                 m_DetailsPanel.ResetHitAreas();
+            }
             if (showContent)
                 m_ContentBrowser.Draw(*m_Session, window, m_UIRenderer, *m_FontAtlas, m_Theme, layout.Content);
             else

@@ -38,6 +38,7 @@ namespace LimenEditor
         spec.Height = 1;
         spec.ClearColor = {0.0075f, 0.0105f, 0.0145f, 1.0f};
         spec.DebugName = "Editor Scene Viewport";
+        spec.EnableSelectionOutline = true;
 
         m_Renderer = Limen::CreateScope<Limen::SceneRenderer>(spec);
         m_CameraController = Limen::CreateScope<
@@ -102,7 +103,13 @@ namespace LimenEditor
                 static_cast<float>(pixelSize.Height)
             );
         }
-        m_Renderer->Render(session.GetScene(), m_CameraController->GetCamera());
+        const auto& selection = session.GetSelectedObjectIDs();
+
+        m_Renderer->Render(
+            session.GetScene(),
+            m_CameraController->GetCamera(),
+            {selection.getData(), selection.getSize()}
+        );
     }
 
     void SceneViewportPanel::Draw(const Limen::Window &window, const EditorUIRenderer &renderer,
@@ -333,9 +340,11 @@ namespace LimenEditor
 
         const float localX = (x - m_CenterRect.X) / m_CenterRect.Width;
         const float localY = (y - m_CenterRect.Y) / m_CenterRect.Height;
+        // 转换成ndc坐标
         const float ndcX = localX * 2.0f - 1.0f;
         const float ndcY = 1.0f - localY * 2.0f;
 
+        //逆视图投影矩阵,把裁剪空间（NDC）点变换回世界空间
         const glm::mat4 inverseViewProjection = glm::inverse(
             m_CameraController->GetCamera().GetViewProjectionMatrix());
         glm::vec4 nearPoint = inverseViewProjection *

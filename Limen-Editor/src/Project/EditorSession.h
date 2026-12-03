@@ -126,7 +126,7 @@ namespace LimenEditor
                 return {};
 
             const Limen::SceneObjectHandle handle =
-                    m_Scene->AddRenderableObjectGroup(parts,transform);
+                    m_Scene->AddRenderableObjectGroup(parts, transform);
             if (!handle.IsValid())
                 return {};
             if (!m_Scene->SetObjectLabel(handle, label))
@@ -157,6 +157,7 @@ namespace LimenEditor
             m_ScenePath.clear();
             m_SceneDisplayName.clear();
             ClearSelection();
+            ClearTransformHistory();
             ClearDirty();
         }
 
@@ -182,6 +183,7 @@ namespace LimenEditor
             m_ScenePath = std::move(scenePath);
             m_SceneDisplayName = std::move(document.DisplayName);
             ClearSelection();
+            ClearTransformHistory();
             ClearDirty();
             return true;
         }
@@ -400,6 +402,85 @@ namespace LimenEditor
         }
 
         [[nodiscard]]
+        bool UndoTransformEdit()
+        {
+            for (uint32_t cursor = m_TransformHistoryCursor; cursor > 0; --cursor)
+            {
+                const TransformEdit &edit = m_TransformHistory[cursor -1];
+                Limen::SceneObjectHandle handle;
+                if (!m_Scene->TryFindObject(edit.ObjectID,handle))
+                    continue;
+                if (!m_Scene->SetObjectTransform(handle,edit.Before))
+                    return false;
+
+                m_TransformHistoryCursor = cursor-1;
+                MarkDirty();
+                return true;
+            }
+            return false;
+        }
+
+        // 把刚撤销的 Transform 修改重新应用一次
+        bool RedoTransformEdit()
+        {
+            for (uint32_t cursor = m_TransformHistoryCursor; cursor < m_TransformHistory.getSize(); ++cursor)
+            {
+                const TransformEdit &edit = m_TransformHistory[cursor];
+                Limen::SceneObjectHandle handle{};
+                if (!m_Scene->TryFindObject(edit.ObjectID,handle))
+                    continue;
+                if (!m_Scene->SetObjectTransform(handle,edit.After))
+                    return false;
+
+                m_TransformHistoryCursor = cursor+1;
+                MarkDirty();
+                return true;
+            }
+            return false;
+        }
+
+        // 提交一次以后编辑，历史按照当前活动场景保留
+        [[nodiscard]]
+        bool CommitSelectedObjectTransform(const Limen::SceneTransform &after)
+        {
+            Limen::SceneTransform before;
+            if (!after.IsFinite() || !TryGetSelectedObjectTransform(before))
+                return false;
+
+            if (before.Location == after.Location &&
+                before.Rotation == after.Rotation &&
+                before.Scale == after.Scale)
+                return true;
+
+            const TransformEdit edit{
+                .ObjectID = m_SelectedObjectIDs[0],
+                .Before = before,.After = after
+            };
+            const bool hasRedo = m_TransformHistoryCursor < m_TransformHistory.getSize();
+
+            // 先完成可能的扩容,保证写入Scene 后历史可以提交
+            if (!hasRedo)
+                m_TransformHistory.push_back(edit);
+
+            if (!SetSelectedObjectTransform(after))
+            {
+                if (!hasRedo)
+                    m_TransformHistory.pop_back();
+                return false;
+            }
+
+            // 编辑成功后，用新纪录替换原来的redo分支
+            if (hasRedo)
+            {
+                m_TransformHistory[m_TransformHistoryCursor] = edit;
+                while (m_TransformHistory.getSize() > m_TransformHistoryCursor + 1)
+                    m_TransformHistory.pop_back();
+            }
+            ++m_TransformHistoryCursor;
+            return true;
+        }
+
+        [[nodiscard]]
         bool TryGetSelectedObjectTransform(glm::mat4 &outTransform) const noexcept
         {
             if (m_SelectedObjectIDs.getSize() != 1)
@@ -524,6 +605,20 @@ namespace LimenEditor
         }
 
     private:
+        struct TransformEdit
+        {
+            Limen::SceneObjectID ObjectID;
+            Limen::SceneTransform Before;
+            Limen::SceneTransform After;
+        };
+
+        Limen::LArray<TransformEdit> m_TransformHistory;
+
+        // 游标只想下一条可重做的记录，游标之前的记录已运用
+        // 比如已经提交了两次编辑，数组长度和游标都是 2
+        // 以后撤销一次，数组仍有两条记录，游标退到 1，此时下标 1 就是可重做的那条
+        uint32_t m_TransformHistoryCursor = 0;
+
         // 会话拥有已校验的配置；不借用 CreateApplication 中的局部变量。
         Limen::ProjectConfiguration m_Configuration;
         Limen::Scope<Limen::AssetRegistry> m_AssetRegistry;
@@ -541,9 +636,16 @@ namespace LimenEditor
         bool m_IsDirty = false;
 
     private:
+        // 管的是场景有没有未保存的编辑
         void MarkDirty() noexcept
         {
             m_IsDirty = true;
+        }
+
+        void ClearTransformHistory() noexcept
+        {
+            m_TransformHistory.clear();
+            m_TransformHistoryCursor = 0;
         }
 
         void SelectSingleObject(const Limen::SceneObjectID id)

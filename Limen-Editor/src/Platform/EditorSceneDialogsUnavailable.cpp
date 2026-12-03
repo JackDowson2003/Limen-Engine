@@ -21,4 +21,14 @@ namespace LimenEditor
     {
         return EditorUnsavedSceneAction::Cancel;
     }
+
+    void DeferEditorCloseRequest(std::function<void()> request)
+    {
+        if (request)
+            request();
+    }
+
+    void CancelDeferredEditorCloseRequest()
+    {
+    }
 }

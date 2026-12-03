@@ -1,4 +1,5 @@
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -726,33 +727,59 @@ namespace
     bool TestDetailsTransformInput(const Limen::ProjectConfiguration &configuration)
     {
         using LimenEditor::DetailsTransformField;
-        using LimenEditor::TryApplyDetailsTransformInput;
+        using LimenEditor::TryApplyDetailsTransformAxisInput;
         auto session = MakeSession(configuration);
         const auto id = session.CreateObject();
         Limen::SceneTransform transform;
         bool passed = Check("Details uses the selected object's transform",
                             id.isValid() && session.TryGetSelectedObjectTransform(transform));
-        passed &= Check("Details accepts three coordinates including decimal and exponent",
-                        TryApplyDetailsTransformInput(DetailsTransformField::Location,
-                                                      "1.5, -2 3e1", transform) &&
-                        transform.Location == glm::vec3{1.5f, -2.0f, 30.0f});
-        passed &= Check("Details rejects missing, surplus, and non-finite coordinates",
-                        !TryApplyDetailsTransformInput(DetailsTransformField::Location, "1,, 2, 3", transform) &&
-                        !TryApplyDetailsTransformInput(DetailsTransformField::Location, "1 2", transform) &&
-                        !TryApplyDetailsTransformInput(DetailsTransformField::Location, "1 2 3 4", transform) &&
-                        !TryApplyDetailsTransformInput(DetailsTransformField::Location, "inf 2 3", transform) &&
-                        transform.Location == glm::vec3{1.5f, -2.0f, 30.0f});
-        passed &= Check("Details converts degree input into a rotation quaternion",
-                        TryApplyDetailsTransformInput(DetailsTransformField::Rotation, "0, 450, 0", transform) &&
-                        std::abs(transform.Rotation.y - 0.70710678f) < 1.0e-5f);
-        passed &= Check("Details applies scale through the normal editor edit path",
-                        TryApplyDetailsTransformInput(DetailsTransformField::Scale, "2, 1, .5", transform) &&
+
+        transform.Location = {1.5f, -2.0f, 7.0f};
+        transform.Rotation = glm::quat(glm::radians(glm::vec3{10.0f, 20.0f, -30.0f}));
+        transform.Scale = {2.0f, 1.0f, 3.0f};
+        passed &= Check("prepare distinct transform axes",
                         session.SetSelectedObjectTransform(transform));
+        session.ClearDirty();
+
+        const auto original = transform;
+        passed &= Check("Details edits a single location axis with exponent input",
+                        TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 2, "3e1", transform) &&
+                        transform.Location == glm::vec3{1.5f, -2.0f, 30.0f} &&
+                        transform.Rotation == original.Rotation && transform.Scale == original.Scale);
+        passed &= Check("Details rejects incomplete, surplus, and non-finite input",
+                        !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "", transform) &&
+                        !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "-", transform) &&
+                        !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "1 2", transform) &&
+                        !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "1, 2", transform) &&
+                        !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "inf", transform) &&
+                        !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "1e90", transform) &&
+                        !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 3, "3", transform) &&
+                        transform.Location == glm::vec3{1.5f, -2.0f, 30.0f});
+        passed &= Check("Details commits changed location and marks the scene dirty",
+                        session.CommitSelectedObjectTransform(transform) && session.IsDirty());
+
+        const glm::quat expectedRotation = glm::quat(glm::radians(glm::vec3{10.0f, 90.0f, -30.0f}));
+        passed &= Check("Details rotates one axis in degrees and preserves the other two",
+                        TryApplyDetailsTransformAxisInput(DetailsTransformField::Rotation, 1, "450", transform) &&
+                        std::abs(glm::dot(transform.Rotation, expectedRotation)) > 1.0f - 1.0e-5f &&
+                        session.CommitSelectedObjectTransform(transform));
+
+        const glm::quat editedRotation = transform.Rotation;
+        passed &= Check("Details edits a single scale axis through the normal editor edit path",
+                        TryApplyDetailsTransformAxisInput(DetailsTransformField::Scale, 0, ".5", transform) &&
+                        transform.Scale == glm::vec3{0.5f, 1.0f, 3.0f} &&
+                        session.CommitSelectedObjectTransform(transform));
+        passed &= Check("undo affects only the last Details edit",
+                        session.UndoTransformEdit() && session.TryGetSelectedObjectTransform(transform) &&
+                        transform.Scale == original.Scale && transform.Rotation == editedRotation &&
+                        transform.Location == glm::vec3{1.5f, -2.0f, 30.0f});
+        passed &= Check("redo restores the edited Details axis", session.RedoTransformEdit());
+
         const auto snapshot = Limen::CaptureSceneDocument(session.GetScene(), "Transform edit");
         passed &= Check("Details edits appear in the document snapshot",
                         snapshot.Objects.getSize() == 1 && snapshot.Objects[0].ID == id &&
                         snapshot.Objects[0].Transform.Location == glm::vec3{1.5f, -2.0f, 30.0f} &&
-                        snapshot.Objects[0].Transform.Scale == glm::vec3{2.0f, 1.0f, 0.5f});
+                        snapshot.Objects[0].Transform.Scale == glm::vec3{0.5f, 1.0f, 3.0f});
         return passed;
     }
 

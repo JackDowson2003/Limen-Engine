@@ -128,6 +128,13 @@ uniform vec3 u_SpecularColor;
  */
 uniform sampler2D u_NormalTexture;
 
+// 每个材质都上传自己的强度。同一 Shader 可以依次绘制不同强度的材质。
+uniform float u_NormalStrength;
+
+// 方向和速率在材质上定义，同一场景的所有绘制共享同一时间。
+uniform vec2 u_AlbedoUVScroll;
+uniform float u_RenderTimeSeconds;
+
 /**
  * @brief 计算一个光源对当前着色点产生的Blinn-Phong直接光照。
  *
@@ -257,7 +264,18 @@ void main()
      * RGB用于材质漫反射系数k_d；
      * Alpha用于最终输出透明度。
      */
-    vec4 albedoSample = texture(u_AlbedoTexture, v_TexCoord);
+    vec4 albedoSample;
+    bvec2 scrollingAxes = notEqual(u_AlbedoUVScroll, vec2(0.0));
+    if (any(scrollingAxes))
+    {
+        // 采样向后偏移，图案才会沿正速度方向移动。仅循环参与动画的轴。
+        vec2 scrolledUV = v_TexCoord - fract(u_AlbedoUVScroll * u_RenderTimeSeconds);
+        vec2 sampleUV = mix(v_TexCoord, fract(scrolledUV), scrollingAxes);
+        // 使用折返前的偏导，在周期边界也能选择正确的 mip 层。
+        albedoSample = textureGrad(u_AlbedoTexture, sampleUV, dFdx(v_TexCoord), dFdy(v_TexCoord));
+    }
+    else
+        albedoSample = texture(u_AlbedoTexture, v_TexCoord);
 
     // GAMES101中的材质漫反射系数。
     vec3 k_d = albedoSample.rgb * u_DiffuseReflectance;
@@ -304,18 +322,18 @@ void main()
     // GLSL矩阵构造参数是列，因此三列分别为T、B、N。
     mat3 tangentToWorld = mat3(T, B, N);
 
-/*
-     * 纹理通道位于[0,1]，将其解码回切线空间法线的[-1,1]。
-     *
-     * R对应Tangent，G对应Bitangent，B对应Normal。
-     */
-    vec3 tangentSpaceNormal = texture(u_NormalTexture, v_TexCoord).rgb * 2.0 - 1.0;
-
-/*
-     * 光照计算使用世界空间方向，
-     * 因此通过TBN将切线空间法线转换到世界空间。
-     */
-    vec3 n = normalize(tangentToWorld * tangentSpaceNormal);
+    vec3 n = N;
+    if (u_NormalStrength > 0.0)
+    {
+        // RGB 解码为切线空间的 XYZ。给 XY 乘强度，再转换到世界空间。
+        vec3 tangentSpaceNormal = texture(u_NormalTexture, v_TexCoord).rgb * 2.0 - 1.0;
+        // 统一缩放三个分量会在归一化时抵消，并避免大倍率放大中间值。
+        tangentSpaceNormal.xy *= min(u_NormalStrength, 1.0);
+        tangentSpaceNormal.z /= max(u_NormalStrength, 1.0);
+        vec3 worldNormal = tangentToWorld * tangentSpaceNormal;
+        if (dot(worldNormal, worldNormal) > 0.0)
+            n = normalize(worldNormal);
+    }
 
 /*
      * Direction 表示光从光源射向场景；

@@ -252,6 +252,7 @@ namespace SandBox
                 texture ? texture : defaultWhiteTexture,
                 0
             );
+            m_CubeMaterial->SetFloat2("u_AlbedoUVScroll", glm::vec2{0.0f});
             /*
              * 设置GAMES101中的材质环境光反射系数k_a。
              *
@@ -285,6 +286,7 @@ namespace SandBox
                 defaultFlatNormalTexture,
                 1
             );
+            m_CubeMaterial->SetFloat("u_NormalStrength", 1.0f);
         }
 
         m_ImportedMaterials = Limen::ModelMaterialBuilder::BuildBlinnPhong(

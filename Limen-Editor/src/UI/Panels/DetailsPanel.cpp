@@ -29,6 +29,7 @@ namespace LimenEditor
         std::string FormatFloat(const float value)
         {
             std::ostringstream output;
+            output.imbue(std::locale::classic());
             output << std::fixed << std::setprecision(2) << value;
             return output.str();
         }
@@ -38,12 +39,11 @@ namespace LimenEditor
             return FormatFloat(value.x) + ", " + FormatFloat(value.y) + ", " + FormatFloat(value.z);
         }
 
-        std::string EditValue(const glm::vec3 &value)
+        std::string FormatAxisValue(const float value, const int precision)
         {
             std::ostringstream output;
             output.imbue(std::locale::classic());
-            output << std::setprecision(std::numeric_limits<float>::max_digits10)
-                   << value.x << ", " << value.y << ", " << value.z;
+            output << std::setprecision(precision) << value;
             return output.str();
         }
 
@@ -76,10 +76,7 @@ namespace LimenEditor
             const UIRect &rect,
             const float y,
             const std::string_view name,
-            const std::string_view value,
-            UIRect *editable = nullptr,
-            const bool focused = false,
-            const bool invalid = false)
+            const std::string_view value)
         {
             const float lineHeight = fontAtlas.GetLineHeight();
             const float left = rect.X + theme.PanelPadding;
@@ -89,24 +86,10 @@ namespace LimenEditor
             const float labelWidth = stack ? contentWidth : std::min(78.0f, contentWidth * 0.36f);
             const float valueOffset = stack ? 0.0f : labelWidth + 10.0f;
             const float valueY = y + (stack ? lineHeight + 2.0f : 0.0f);
-            float fieldPadding = 0.0f;
             SidePanelDrawing::DrawText(window, renderer, fontAtlas, {left, y},
                                        theme.TextMuted, labelWidth, name);
-            if (editable && contentWidth - valueOffset > 24.0f &&
-                valueY + lineHeight + 3.0f <= rect.Y + rect.Height)
-            {
-                *editable = {left + valueOffset, valueY - 3.0f, contentWidth - valueOffset, lineHeight + 6.0f};
-                const auto [mouseX, mouseY] = Limen::Input::GetMousePos();
-                const auto background = focused ? theme.SelectionBackground
-                    : (editable->Contains(mouseX, mouseY) ? theme.ButtonHoverBackground : theme.TopBarBackground);
-                renderer.DrawRoundedRect(window, {editable->X, editable->Y},
-                                         {editable->Width, editable->Height}, background, 4.0f);
-                fieldPadding = 7.0f;
-            }
-            SidePanelDrawing::DrawText(window, renderer, fontAtlas,
-                                       {left + valueOffset + fieldPadding, valueY},
-                                       invalid ? theme.MissingText : theme.TextPrimary,
-                                       contentWidth - valueOffset - fieldPadding * 2.0f, value);
+            SidePanelDrawing::DrawText(window, renderer, fontAtlas, {left + valueOffset, valueY},
+                                       theme.TextPrimary, contentWidth - valueOffset, value);
             return y + (stack ? lineHeight * 2.0f + 2.0f : lineHeight) + theme.SectionSpacing;
         }
     }
@@ -123,7 +106,10 @@ namespace LimenEditor
         if (IsEditing() && m_EditingObject != session.GetSelectedObjectID())
             CancelEdit();
         if (rect.Width <= 0.0f || rect.Height <= 0.0f)
+        {
+            CancelEdit();
             return;
+        }
 
         const float lineHeight = fontAtlas.GetLineHeight();
         const float left = rect.X + theme.PanelPadding;
@@ -213,26 +199,72 @@ namespace LimenEditor
             Limen::SceneTransform transform;
             if (session.TryGetSelectedObjectTransform(transform))
             {
-                m_PaintedObject = session.GetSelectedObjectID();
-                const auto drawField = [&](const DetailsTransformField field, const std::string_view name,
-                                           const glm::vec3 &value, const std::string_view unit = {})
-                {
-                    const bool focused = IsEditing() && m_Field == field;
-                    const auto display = focused
-                        ? m_Draft + (m_DraftSelected ? "" : "|") : FormatVector(value) + std::string(unit);
-                    contentY = DrawPropertyRow(window, renderer, fontAtlas, theme, rect, contentY,
-                                               name, display, &m_TransformFields[static_cast<std::size_t>(field)],
-                                               focused, focused && m_InvalidDraft);
+                constexpr Limen::LStaticArray<std::string_view, kDetailsTransformAxisCount> axisNames{"X", "Y", "Z"};
+                const Limen::LStaticArray<glm::vec4, kDetailsTransformAxisCount> axisColors{
+                    glm::vec4{0.96f, 0.63f, 0.60f, 1.0f},
+                    glm::vec4{0.62f, 0.81f, 0.59f, 1.0f},
+                    glm::vec4{0.60f, 0.74f, 0.98f, 1.0f}
                 };
-                drawField(DetailsTransformField::Location, "Location", transform.Location);
-                drawField(DetailsTransformField::Rotation, "Rotation",
-                          glm::degrees(glm::eulerAngles(transform.Rotation)), " deg");
-                drawField(DetailsTransformField::Scale, "Scale", transform.Scale);
+                constexpr float fieldGap = 4.0f;
+                constexpr float fieldPadding = 5.0f;
+                constexpr float labelWidth = 82.0f;
+                // 窄栏把属性名移到上方，给三轴输入框预留整行宽度。
+                const bool stack = contentWidth < 270.0f;
+                const float fieldsOffset = stack ? 0.0f : labelWidth;
+                const float fieldWidth = (contentWidth - fieldsOffset - 2.0f * fieldGap) /
+                                         static_cast<float>(kDetailsTransformAxisCount);
+                const float fieldHeight = lineHeight + 6.0f;
+                const auto [mouseX, mouseY] = Limen::Input::GetMousePos();
+                m_PaintedObject = session.GetSelectedObjectID();
+
+                const auto drawTransformRow = [&](const DetailsTransformField field, const std::string_view name)
+                {
+                    const float labelY = contentY + (stack ? 0.0f : 3.0f);
+                    SidePanelDrawing::DrawText(window, renderer, fontAtlas, {left, labelY},
+                                               theme.TextMuted, stack ? contentWidth : labelWidth - fieldGap, name);
+
+                    const float fieldsY = contentY + (stack ? lineHeight + 4.0f : 0.0f);
+                    // 裁掉的输入框不注册命中范围，避免点击不可见的控件。
+                    if (fieldWidth > 30.0f && fieldsY + fieldHeight <= rect.Y + rect.Height)
+                    {
+                        const glm::vec3 values = GetDetailsTransformValues(field, transform);
+                        const auto rowStart = static_cast<std::size_t>(field) * kDetailsTransformAxisCount;
+                        for (std::size_t axis = 0; axis < kDetailsTransformAxisCount; ++axis)
+                        {
+                            const auto index = rowStart + axis;
+                            const float fieldX = left + fieldsOffset + static_cast<float>(axis) * (fieldWidth + fieldGap);
+                            UIRect &box = m_TransformFields[index];
+                            box = {fieldX, fieldsY, fieldWidth, fieldHeight};
+                            const bool focused = IsEditing() && m_ActiveTransformField == index;
+                            const auto background = focused ? theme.SelectionBackground :
+                                (box.Contains(mouseX, mouseY) ? theme.ButtonHoverBackground : theme.TopBarBackground);
+                            renderer.DrawRoundedRect(window, {box.X, box.Y}, {box.Width, box.Height}, background, 4.0f);
+
+                            const auto axisName = axisNames[axis];
+                            const float axisX = fieldX + fieldPadding;
+                            const float textY = fieldsY + 3.0f;
+                            renderer.DrawText(window, {axisX, textY}, axisColors[axis], fontAtlas, axisName);
+                            const float valueX = axisX + renderer.MeasureTextWidth(fontAtlas, axisName) + fieldGap;
+                            const auto display = focused ? m_Draft + (m_DraftSelected ? "" : "|")
+                                : FormatAxisValue(values[static_cast<glm::vec3::length_type>(axis)], 6);
+                            SidePanelDrawing::DrawText(window, renderer, fontAtlas, {valueX, textY},
+                                focused && m_InvalidDraft ? theme.MissingText : theme.TextPrimary,
+                                box.X + box.Width - fieldPadding - valueX, display);
+                        }
+                    }
+                    contentY = fieldsY + fieldHeight + theme.RowSpacing;
+                };
+                drawTransformRow(DetailsTransformField::Location, "Location");
+                drawTransformRow(DetailsTransformField::Rotation, "Rotation °");
+                drawTransformRow(DetailsTransformField::Scale, "Scale");
+                // 分隔条拖动或窗口缩小后，已经不可见的输入框应释放键盘焦点。
+                if (IsEditing() && m_TransformFields[m_ActiveTransformField].Width == 0.0f)
+                    CancelEdit();
                 if (IsEditing())
                 {
                     SidePanelDrawing::DrawText(window, renderer, fontAtlas, {left, contentY},
                         m_InvalidDraft ? theme.MissingText : theme.TextMuted, contentWidth,
-                        m_InvalidDraft ? "Enter three numbers" : "Enter to apply   Esc to cancel");
+                        m_InvalidDraft ? "Enter a finite number" : "Enter to apply   Esc to cancel");
                     contentY += lineHeight + theme.SectionSpacing;
                 }
             }
@@ -331,7 +363,7 @@ namespace LimenEditor
             }
         }
 
-        if (IsEditing() && field == static_cast<std::size_t>(m_Field))
+        if (IsEditing() && field == m_ActiveTransformField)
             return true;
         if (!CommitEdit(session))
             return true;
@@ -341,15 +373,11 @@ namespace LimenEditor
         Limen::SceneTransform transform;
         if (!session.TryGetSelectedObjectTransform(transform))
             return false;
-        m_Field = static_cast<DetailsTransformField>(field);
-        switch (m_Field)
-        {
-            case DetailsTransformField::Location: m_Draft = EditValue(transform.Location); break;
-            case DetailsTransformField::Rotation:
-                m_Draft = EditValue(glm::degrees(glm::eulerAngles(transform.Rotation)));
-                break;
-            case DetailsTransformField::Scale: m_Draft = EditValue(transform.Scale); break;
-        }
+        m_ActiveTransformField = field;
+        const auto property = static_cast<DetailsTransformField>(field / kDetailsTransformAxisCount);
+        const auto axis = static_cast<glm::vec3::length_type>(field % kDetailsTransformAxisCount);
+        m_Draft = FormatAxisValue(GetDetailsTransformValues(property, transform)[axis],
+                                  std::numeric_limits<float>::max_digits10);
         m_EditingObject = m_PaintedObject;
         m_DraftSelected = true;
         return true;
@@ -380,8 +408,9 @@ namespace LimenEditor
     {
         if (!IsEditing())
             return false;
-        if ((codepoint >= U'0' && codepoint <= U'9') || codepoint == U'.' || codepoint == U',' ||
-            codepoint == U' ' || codepoint == U'+' || codepoint == U'-' || codepoint == U'e' || codepoint == U'E')
+        // 旧的三轴输入会在提交时判为无效，避免忽略逗号后把多个数字连成一个。
+        if ((codepoint >= U'0' && codepoint <= U'9') || codepoint == U'.' || codepoint == U',' || codepoint == U' ' ||
+            codepoint == U'+' || codepoint == U'-' || codepoint == U'e' || codepoint == U'E')
         {
             if (m_DraftSelected)
                 m_Draft.clear();
@@ -404,9 +433,11 @@ namespace LimenEditor
         }
 
         Limen::SceneTransform transform;
+        const auto property = static_cast<DetailsTransformField>(m_ActiveTransformField / kDetailsTransformAxisCount);
+        const auto axis = m_ActiveTransformField % kDetailsTransformAxisCount;
         if (!session.TryGetSelectedObjectTransform(transform) ||
-            !TryApplyDetailsTransformInput(m_Field, m_Draft, transform) ||
-            !session.SetSelectedObjectTransform(transform))
+            !TryApplyDetailsTransformAxisInput(property, axis, m_Draft, transform) ||
+            !session.CommitSelectedObjectTransform(transform))
         {
             m_InvalidDraft = true;
             return false;

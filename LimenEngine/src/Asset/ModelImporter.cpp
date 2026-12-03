@@ -9,7 +9,9 @@
 #include <filesystem>
 #include <functional>
 #include <limits>
+#include <locale>
 #include <optional>
+#include <sstream>
 #include <system_error>
 
 #include <tiny_obj_loader.h>
@@ -621,6 +623,23 @@ namespace Limen
                 if (texturePath.is_relative())
                     texturePath = sourcePath.parent_path() / texturePath;
                 slot.AlbedoTexturePath = texturePath.lexically_normal();
+
+                // Limen 的 MTL 扩展：两个有符号的纹理周期/秒。无效选项保持静态采样。
+                const auto scroll = material.unknown_parameter.find("lm_albedo_uv_scroll");
+                if (scroll != material.unknown_parameter.end())
+                {
+                    std::istringstream values(scroll->second);
+                    // 让 0.55 始终按小数点解析，行为跟随素材格式
+                    values.imbue(std::locale::classic());
+                    glm::vec2 speed{0.0f};
+                    if (values >> speed.x >> speed.y && std::isfinite(speed.x) && std::isfinite(speed.y))
+                    {
+                        // 跳过结尾空白
+                        values >> std::ws;
+                        if (values.eof())
+                            slot.AlbedoUVScroll = speed;
+                    }
+                }
             }
 
             /*
@@ -636,6 +655,11 @@ namespace Limen
                     texturePath = sourcePath.parent_path() / texturePath;
 
                 slot.NormalTexturePath = texturePath.lexically_normal();
+
+                // Limen 用 norm 的 -bm 控制法线强度。未指定或超出有效范围时沿用 1。
+                const float strength = material.normal_texopt.bump_multiplier;
+                if (std::isfinite(strength) && strength >= 0.0f)
+                    slot.NormalStrength = strength;
             }
 
             materialSlots.push_back(std::move(slot));

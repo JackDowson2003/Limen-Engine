@@ -419,6 +419,7 @@ namespace Limen
         return true;
     }
 
+
     bool Scene::TryGetObjectAuthoringTransform(const SceneObjectHandle handle,
                                                SceneTransform &outTransform) const noexcept
     {

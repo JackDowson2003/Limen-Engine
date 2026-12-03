@@ -13,6 +13,9 @@
 #include "Limen/Scene/SceneRenderer.h"
 
 #include "Limen/Core/Log.h"
+#include "Limen/Renderer/Camera.h"
+#include "Limen/Renderer/Material.h"
+#include "Limen/Renderer/Mesh.h"
 #include "Limen/Renderer/Renderer.h"
 #include "Limen/RHI/Framebuffer.h"
 #include "Limen/Renderer/RenderPass.h"
@@ -162,6 +165,8 @@ namespace Limen
 
         m_PostProcessShader->Bind();
         m_PostProcessShader->SetInt("u_SceneColor", 0);
+        m_PostProcessShader->SetInt("u_SelectionMask", 1);
+
         m_PostProcessShader->UnBind();
 
         // Specification of Shadow Pipeline
@@ -304,6 +309,9 @@ namespace Limen
         }
         m_PostProcessVertexArray->SetIndexBuffer(ibo);
         m_PostProcessVertexArray->UnBind();
+
+        if (m_Spec.EnableSelectionOutline)
+            InitSelectionMask();
     }
 
     void SceneRenderer::RecalculateDirectionalLightViewProjection(const DirectionalLight &directionalLight)
@@ -404,6 +412,15 @@ namespace Limen
 
     void SceneRenderer::Render(const Scene &scene, const Camera &camera)
     {
+        Render(scene, camera, {});
+    }
+
+    void SceneRenderer::Render(
+        const Scene &scene,
+        const Camera &camera,
+        std::span<const SceneObjectID> outlinedObjects
+    )
+    {
         LM_CORE_ASSERT(m_RenderPass, "SceneRenderer '{}' has no RenderPass", m_Spec.DebugName);
 
         if (!m_RenderPass)
@@ -498,7 +515,7 @@ namespace Limen
 
         m_ShadowFramebuffer->BindDepthAttachment(shadowMapTextureSlot);
 
-        const LArray<PointLight> & runtimePointLights = CollectRuntimePointLights(scene);
+        const LArray<PointLight> &runtimePointLights = CollectRuntimePointLights(scene);
 
         // 去收集场景中的点光源信息去传入
         Renderer::BeginScene(
@@ -555,6 +572,8 @@ namespace Limen
         // 结束Main Pass，完成MSAA Resolve并解绑场景Framebuffer。
         m_RenderPass->End();
 
+        const bool maskReady = RenderSelectionMask(scene, camera, outlinedObjects);
+
         LM_CORE_ASSERT(
             m_PostProcessRenderPass,
             "SceneRenderer '{}' has no PostProcess RenderPass",
@@ -582,12 +601,18 @@ namespace Limen
         if (!m_PostProcessRenderPass->IsActive())
             return;
 
-        constexpr uint32_t sceneColorTextureSlot = 0;
-        m_Framebuffer->BindColorAttachment(sceneColorTextureSlot);
+        m_Framebuffer->BindColorAttachment(0);
+        // 槽 1 始终有完整纹理。遮罩无效时，Shader 会跳过轮廓计算。
+        const Framebuffer &maskSource = maskReady
+                                            ? *m_SelectionMaskFramebuffer
+                                            : *m_Framebuffer;
+        maskSource.BindColorAttachment(1);
+
 
         m_PostProcessShader->Bind();
         // 设置曝光
         m_PostProcessShader->SetFloat("u_Exposure", m_Exposure);
+        m_PostProcessShader->SetInt("u_HasSelectionMask", maskReady ? 1 : 0);
 
         Renderer::SubmitFullscreen(*m_PostProcessPipeline, *m_PostProcessVertexArray);
 
@@ -620,6 +645,8 @@ namespace Limen
         //重新创建 FBO 对应的尺寸
         m_Framebuffer->Resize(width, height);
         m_PostProcessFramebuffer->Resize(width, height);
+        if (m_SelectionMaskFramebuffer)
+            m_SelectionMaskFramebuffer->Resize(width, height);
 
         // 同步保存 SceneRenderer 当前使用的尺寸
         m_Spec.Width = width;
@@ -652,5 +679,86 @@ namespace Limen
         if (!m_ShadowFramebuffer)
             return 0;
         return m_ShadowFramebuffer->GetDepthAttachmentHandle();
+    }
+
+    void SceneRenderer::InitSelectionMask()
+    {
+        ShaderLibrary shaders;
+        GraphicsPipelineSpecification pipelineSpec;
+        pipelineSpec.ShaderProgram = shaders.Load("Renderer3D/SelectionMask");
+        if (!pipelineSpec.ShaderProgram)
+            return;
+
+        // 沿用默认的 Less 深度测试、深度写入和不透明混合。
+        // 当前 Editor 的 Cube 和导入模型使用双面绘制。
+        pipelineSpec.Culling = CullMode::None;
+        pipelineSpec.DebugName = m_Spec.DebugName + " Selection Mask";
+        m_SelectionMaskPipeline = GraphicsPipeline::Create(pipelineSpec);
+        if (!m_SelectionMaskPipeline)
+            return;
+
+        FramebufferSpecification maskSpec;
+        maskSpec.Width = m_Spec.Width;
+        maskSpec.Height = m_Spec.Height;
+        maskSpec.Samples = 1;
+        maskSpec.Attachments = {
+            FramebufferAttachmentFormat::RGBA8,
+            FramebufferAttachmentFormat::Depth24Stencil8
+        };
+        m_SelectionMaskFramebuffer = Framebuffer::Create(maskSpec);
+        if (!m_SelectionMaskFramebuffer)
+            return;
+
+        RenderPassSpecification passSpec;
+        passSpec.TargetFramebuffer = m_SelectionMaskFramebuffer.get();
+        passSpec.ClearColor = {0.0f, 0.0f, 0.0f, 1.0f};
+        passSpec.StencilLoadOperation = AttachmentLoadOperation::DontCare;
+        passSpec.DebugName = m_Spec.DebugName + " Selection Mask Pass";
+        m_SelectionMaskPass = CreateScope<RenderPass>(passSpec);
+    }
+
+    bool SceneRenderer::RenderSelectionMask(
+        const Scene &scene,
+        const Camera &camera,
+        std::span<const SceneObjectID> outlinedObjects)
+    {
+        if (outlinedObjects.empty() || !m_SelectionMaskPass)
+            return false;
+
+        m_SelectionMaskPass->Begin();
+        if (!m_SelectionMaskPass->IsActive())
+            return false;
+
+        m_SelectionMaskPipeline->Bind();
+        const auto &pipelineSpec = m_SelectionMaskPipeline->GetSpecification();
+        const auto &shader = pipelineSpec.ShaderProgram;
+        shader->SetMat4("u_ViewProjection", camera.GetViewProjectionMatrix());
+
+        scene.ForEachRenderableObject(
+            [&](const SceneObjectHandle &, const SceneObjectID &id,
+                const Ref<Mesh> &mesh, const Ref<Material> &material,
+                const glm::mat4 &transform)
+            {
+                if (!mesh || !material)
+                    return;
+
+                const auto &surface = material->GetPipeline().GetSpecification();
+                if (surface.Blend != BlendMode::Opaque ||
+                    !surface.DepthTestEnabled || !surface.DepthWriteEnabled)
+                    return;
+
+                const bool selected = std::ranges::find(outlinedObjects, id)
+                                      != outlinedObjects.end();
+
+                shader->SetInt("u_IsSelected", selected ? 1 : 0);
+                shader->SetMat4("u_Transform", transform);
+
+                const auto &vao = mesh->GetVertexArray();
+                vao.Bind();
+                RendererCommand::DrawIndexed(vao, pipelineSpec.Topology);
+            });
+
+        m_SelectionMaskPass->End();
+        return true;
     }
 }

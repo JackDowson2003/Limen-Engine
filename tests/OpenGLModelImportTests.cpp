@@ -2,9 +2,12 @@
 #include <GLFW/glfw3.h>
 #include <glad/gl.h>
 
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string>
 #include <string_view>
 
 #include "Limen/Asset/ModelImporter.h"
@@ -29,6 +32,66 @@ namespace
         return bounds.IsValid() &&
                bounds.Min.x == -0.5f && bounds.Min.y == -0.5f && bounds.Min.z == 0.0f &&
                bounds.Max.x == 0.5f && bounds.Max.y == 0.5f && bounds.Max.z == 0.0f;
+    }
+
+    bool CheckImportedMaterialOptions(const std::filesystem::path &sourcePath)
+    {
+        namespace fs = std::filesystem;
+        std::error_code error;
+        const auto temp = fs::temp_directory_path(error);
+        if (!Check("locate OBJ import test directory", !error))
+            return false;
+
+        // 复用现有网格，只在临时目录里为同名 MTL 写入不同强度。
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto root = temp / ("limen-normal-strength-" + std::to_string(stamp));
+        if (!Check("create normal strength test directory", fs::create_directory(root, error)))
+            return false;
+
+        const auto fixture = root / sourcePath.filename();
+        auto materialPath = fixture;
+        materialPath.replace_extension(".mtl");
+        bool success = Check("copy two-material OBJ", fs::copy_file(sourcePath, fixture, error));
+
+        if (success)
+        {
+            std::ofstream material(materialPath);
+            material << "newmtl Red\nnorm -bm 0 normal.png\n"
+                     << "map_Kd color.png\nlm_albedo_uv_scroll 0.55 -0.25\n"
+                     << "newmtl Blue\nnorm -bm 0.375 normal.png\n"
+                     << "newmtl Invalid\nnorm -bm -2 normal.png\n"
+                     << "map_Kd color.png\nlm_albedo_uv_scroll 0.55 invalid\n";
+            material.close();
+            success = Check("write normal strength MTL", static_cast<bool>(material));
+        }
+
+        if (success)
+        {
+            const auto model = Limen::ModelImporter::Import(fixture);
+            success = Check("import normal strength MTL", model != nullptr);
+            if (model)
+            {
+                const auto &slots = model->GetMaterialSlots();
+                success &= Check("normal strength material count", slots.getSize() == 3);
+                if (slots.getSize() == 3)
+                {
+                    success &= Check("norm -bm preserves zero strength", slots[0].NormalStrength == 0.0f);
+                    success &= Check("norm -bm keeps strength and file path",
+                                     slots[1].NormalStrength == 0.375f &&
+                                     slots[1].NormalTexturePath == root / "normal.png");
+                    success &= Check("negative norm -bm falls back to 1", slots[2].NormalStrength == 1.0f);
+                    success &= Check("signed UV scroll speed imports per axis",
+                                     slots[0].AlbedoUVScroll == glm::vec2(0.55f, -0.25f));
+                    success &= Check("missing or malformed UV scroll leaves static UVs",
+                                     slots[1].AlbedoUVScroll == glm::vec2(0.0f) &&
+                                     slots[2].AlbedoUVScroll == glm::vec2(0.0f));
+                }
+            }
+        }
+
+        fs::remove_all(root, error);
+        success &= Check("remove normal strength test directory", !error);
+        return success;
     }
 }
 
@@ -92,6 +155,8 @@ int main()
                 if (slots.getSize() == 2 && parts.getSize() == 2)
                 {
                     success &= Check("material slot order", slots[0].Name == "Red" && slots[1].Name == "Blue");
+                    success &= Check("missing normal strength defaults to 1",
+                                     slots[0].NormalStrength == 1.0f && slots[1].NormalStrength == 1.0f);
                     success &= Check("model part order and material mapping",
                                      parts[0].Name == "TwoMaterialQuad/Red" && parts[0].MaterialSlot == 0 &&
                                      parts[1].Name == "TwoMaterialQuad/Blue" && parts[1].MaterialSlot == 1);
@@ -109,6 +174,8 @@ int main()
                     }
                 }
             }
+
+            success &= CheckImportedMaterialOptions(sourcePath);
         }
 
         // 同时检查创建与析构期间的 OpenGL 错误。

@@ -113,7 +113,9 @@ namespace LimenEditor
         }
 
         m_CubeMaterial->SetTexture("u_AlbedoTexture", white, 0);
+        m_CubeMaterial->SetFloat2("u_AlbedoUVScroll", glm::vec2{0.0f});
         m_CubeMaterial->SetTexture("u_NormalTexture", flatNormal, 1);
+        m_CubeMaterial->SetFloat("u_NormalStrength", 1.0f);
         m_CubeMaterial->SetFloat3("u_AmbientReflectance", glm::vec3{0.15f});
         m_CubeMaterial->SetFloat("u_Shininess", 128.0f);
         m_CubeMaterial->SetFloat3(
