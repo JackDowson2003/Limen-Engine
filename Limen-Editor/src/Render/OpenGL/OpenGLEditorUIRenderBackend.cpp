@@ -26,6 +26,8 @@ namespace LimenEditor
             uniform vec2 u_WindowSize;
             uniform vec2 u_RectPosition;
             uniform vec2 u_RectSize;
+            // 纹理和字形程序共用此顶点源码，默认横轴保持沿窗口 X 方向。
+            uniform vec2 u_RectAxis = vec2(1.0,0.0);
 
             out vec2 v_TexCoord;
 
@@ -38,9 +40,15 @@ namespace LimenEditor
 
             void main()
             {
+                // 将 [0, 1] 内的四个角点按尺寸放大为矩形的局部逻辑坐标。
+                vec2 local = kCorners[gl_VertexID] * u_RectSize;
+                vec2 sideAxis = vec2(-u_RectAxis.y, u_RectAxis.x);
+                // 用横轴和垂直侧轴将局部坐标放到窗口中，再加上矩形原点。
+                // 把刚算出的局部距离换成窗口里的位移
                 vec2 windowPosition =
-                    u_RectPosition + kCorners[gl_VertexID] * u_RectSize;
+                    u_RectPosition + local.x * u_RectAxis + local.y * sideAxis;
 
+                // 逻辑坐标以左上角为原点，转换为裁剪坐标时翻转 Y。
                 vec2 clipPosition = vec2(
                     2.0 * windowPosition.x / u_WindowSize.x - 1.0,
                     1.0 - 2.0 * windowPosition.y / u_WindowSize.y
@@ -280,45 +288,8 @@ namespace LimenEditor
         const float radius
     )
     {
-        if (!m_Pipeline || !m_VertexArray ||
-            size.x <= 0.0f || size.y <= 0.0f ||
-            !std::isfinite(size.x) || !std::isfinite(size.y))
-            return;
-
-        const uint32_t fboWidth = window.GetWidth();
-        const uint32_t fboHeight = window.GetHeight();
-        const uint32_t windowWidth = window.GetWindowWidth();
-        const uint32_t windowHeight = window.GetWindowHeight();
-
-        if (fboWidth == 0 || fboHeight == 0 ||
-            windowWidth == 0 || windowHeight == 0)
-            return;
-
-        // 逻辑窗口坐标用于 Shader；物理像素尺寸用于 GPU viewport。
-        Limen::RendererCommand::SetViewport(0, 0, fboWidth, fboHeight);
-
-        m_Pipeline->Bind();
-        const auto &shader = m_Pipeline->GetSpecification().ShaderProgram;
-        shader->SetFloat2(
-            "u_WindowSize",
-            glm::vec2(
-                static_cast<float>(windowWidth),
-                static_cast<float>(windowHeight)
-            )
-        );
-        shader->SetFloat2("u_RectPosition", position);
-        shader->SetFloat2("u_RectSize", size);
-        shader->SetFloat4("u_Color", color);
-        const float maximumRadius = 0.5f * std::min(size.x, size.y);
-        const float clampedRadius = radius > 0.0f ? std::min(radius, maximumRadius) : 0.0f;
-        shader->SetFloat("u_CornerRadius", clampedRadius);
-
-        m_VertexArray->Bind();
-        Limen::RendererCommand::DrawIndexed(
-            *m_VertexArray,
-            Limen::PrimitiveTopology::TriangleList,
-            6
-        );
+        // 普通矩形显式使用窗口横轴，覆盖同一管线先前绘制斜线时的方向。
+        DrawOrientedRect(window, position, size, {1.0f, 0.0f}, color, radius);
     }
 
     void OpenGLEditorUIRenderBackend::DrawTexturedRect(
@@ -467,13 +438,82 @@ namespace LimenEditor
             )
         );
 
-        const int width = std::max(0,static_cast<int>(std::lround(size.x * scaleX)));
-        const int height = std::max(0,static_cast<int>(std::lround(size.y * scaleY)));
+        const int width = std::max(0, static_cast<int>(std::lround(size.x * scaleX)));
+        const int height = std::max(0, static_cast<int>(std::lround(size.y * scaleY)));
         Limen::RendererCommand::SetScissor(
             true,
             static_cast<uint32_t>(x),
             static_cast<uint32_t>(bottomY),
             static_cast<uint32_t>(width),
             static_cast<uint32_t>(height));
+    }
+
+    void OpenGLEditorUIRenderBackend::DrawLine(
+        const Limen::Window &window, const glm::vec2 &start,
+        const glm::vec2 &end, const float thickness,
+        const glm::vec4 &color)
+    {
+        // se 向量
+        const glm::vec2 delta = end - start;
+        // 这个值会成为矩形的长边。
+        const float length = glm::length(delta);
+        // 排除退化线段和无效线宽，再用线长归一化方向。
+        if (!std::isfinite(length) || length <= 1.0e-4f || !std::isfinite(thickness) || thickness <= 0.0f)
+            return;
+
+        // 	得到单位方向, 之后沿它走 5 个单位，正好从起点走到终点
+        const glm::vec2 axis = delta / length;
+        // 得到垂直方向
+        const glm::vec2 side{-axis.y, axis.x};
+        // 从中心线沿侧轴反向移半个线宽，矩形沿侧轴展开后会覆盖中心线两侧
+        DrawOrientedRect(window, start - side * (0.5f * thickness), {length, thickness}, axis, color, 0.0f);
+    }
+
+    void OpenGLEditorUIRenderBackend::DrawOrientedRect(const Limen::Window &window, const glm::vec2 &position,
+                                                       const glm::vec2 &size, const glm::vec2 &axis,
+                                                       const glm::vec4 &color, const float radius) const
+    {
+        if (!m_Pipeline || !m_VertexArray ||
+            size.x <= 0.0f || size.y <= 0.0f ||
+            !std::isfinite(size.x) || !std::isfinite(size.y))
+            return;
+
+        const uint32_t fboWidth = window.GetWidth();
+        const uint32_t fboHeight = window.GetHeight();
+        const uint32_t windowWidth = window.GetWindowWidth();
+        const uint32_t windowHeight = window.GetWindowHeight();
+
+        if (fboWidth == 0 || fboHeight == 0 ||
+            windowWidth == 0 || windowHeight == 0)
+            return;
+
+        // 逻辑窗口坐标用于 Shader；物理像素尺寸用于 GPU viewport。
+        Limen::RendererCommand::SetViewport(0, 0, fboWidth, fboHeight);
+
+        m_Pipeline->Bind();
+        const auto &shader = m_Pipeline->GetSpecification().ShaderProgram;
+        shader->SetFloat2(
+            "u_WindowSize",
+            glm::vec2(
+                static_cast<float>(windowWidth),
+                static_cast<float>(windowHeight)
+            )
+        );
+        shader->SetFloat2("u_RectPosition", position);
+        shader->SetFloat2("u_RectSize", size);
+        // Uniform 在同一程序的连续绘制间保留，每次提交都上传当前矩形的方向。
+        shader->SetFloat2("u_RectAxis", axis);
+        shader->SetFloat4("u_Color", color);
+        // 圆角半径最多为短边的一半，使圆角落在矩形内部。
+        const float maximumRadius = 0.5f * std::min(size.x, size.y);
+        const float clampedRadius = radius > 0.0f ? std::min(radius, maximumRadius) : 0.0f;
+        shader->SetFloat("u_CornerRadius", clampedRadius);
+
+        m_VertexArray->Bind();
+        Limen::RendererCommand::DrawIndexed(
+            *m_VertexArray,
+            Limen::PrimitiveTopology::TriangleList,
+            6
+        );
     }
 }

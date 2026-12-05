@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -587,6 +588,75 @@ namespace
         return passed;
     }
 
+    bool TestTransformRenderPreview(const Limen::ProjectConfiguration &configuration)
+    {
+        auto session = MakeSession(configuration);
+        Limen::SceneTransform original;
+        original.Location = {2.0f, 3.0f, 4.0f};
+        const auto id = session.CreateRenderableObject(MakeMeshToken(), MakeMaterialToken(), original);
+        bool passed = Check("preview test creates a renderable object", id.isValid());
+        session.ClearDirty();
+
+        // 渲染回调从真实遍历入口读取候选矩阵，覆盖平移、旋转与缩放。
+        auto preview = original;
+        preview.Location.x += 1.0f;
+        preview.Rotation = glm::angleAxis(0.5f, glm::vec3{0.0f, 1.0f, 0.0f});
+        preview.Scale = {1.0f, 1.5f, 2.0f};
+        int rendered = 0;
+        passed &= Check("valid preview executes synchronous render callback",
+                        session.WithObjectTransformPreview(id, original, preview, [&](const Limen::Scene &scene)
+                        {
+                            scene.ForEachRenderableObject(
+                                [&](const auto &, const Limen::SceneObjectID &visibleID,
+                                    const auto &, const auto &, const glm::mat4 &world)
+                                {
+                                    ++rendered;
+                                    passed &= Check("render traversal observes preview transform",
+                                                    visibleID == id && MatchesTransform(world, preview.ToMatrix()));
+                                });
+                        }) && rendered == 1);
+
+        glm::mat4 actual{1.0f};
+        passed &= Check("frame restores authoring transform and preserves undo and dirty state",
+                        session.TryGetObjectTransform(id, actual) && MatchesTransform(actual, original.ToMatrix()) &&
+                        !session.UndoTransformEdit() && !session.IsDirty());
+
+        auto nonFinite = preview;
+        nonFinite.Scale.x = std::numeric_limits<float>::infinity();
+        bool renderedRejectedPreview = false;
+        const auto countRejectedPreview = [&](const Limen::Scene &) { renderedRejectedPreview = true; };
+        passed &= Check("stale or invalid preview does not call render callback",
+                        !session.WithObjectTransformPreview({}, original, preview, countRejectedPreview) &&
+                        !session.WithObjectTransformPreview(id, preview, original, countRejectedPreview) &&
+                        !session.WithObjectTransformPreview(id, original, nonFinite, countRejectedPreview) &&
+                        !renderedRejectedPreview);
+
+        struct RenderFailure {};
+        bool threw = false;
+        try
+        {
+            static_cast<void>(session.WithObjectTransformPreview(id, original, preview,
+                [](const Limen::Scene &) { throw RenderFailure{}; }));
+        }
+        catch (const RenderFailure &)
+        {
+            threw = true;
+        }
+        passed &= Check("exception restores original transform and dirty state",
+                        threw && session.TryGetObjectTransform(id, actual) &&
+                        MatchesTransform(actual, original.ToMatrix()) && !session.IsDirty());
+
+        // 模拟松手提交。一次撤销应回到手势起点，而非上一帧预览。
+        passed &= Check("committed drag adds one undo entry after previewing",
+                        session.CommitSelectedObjectTransform(preview) && session.IsDirty() &&
+                        session.UndoTransformEdit() && session.TryGetObjectTransform(id, actual) &&
+                        MatchesTransform(actual, original.ToMatrix()) && !session.UndoTransformEdit());
+        passed &= Check("redo restores the final drag result",
+                        session.RedoTransformEdit() && session.TryGetObjectTransform(id, actual) &&
+                        MatchesTransform(actual, preview.ToMatrix()));
+        return passed;
+    }
+
     bool TestRenderableGroupContract(
         const Limen::ProjectConfiguration &configuration)
     {
@@ -727,6 +797,7 @@ namespace
     bool TestDetailsTransformInput(const Limen::ProjectConfiguration &configuration)
     {
         using LimenEditor::DetailsTransformField;
+        using LimenEditor::GetDetailsTransformValues;
         using LimenEditor::TryApplyDetailsTransformAxisInput;
         auto session = MakeSession(configuration);
         const auto id = session.CreateObject();
@@ -742,8 +813,17 @@ namespace
         session.ClearDirty();
 
         const auto original = transform;
-        passed &= Check("Details edits a single location axis with exponent input",
-                        TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 2, "3e1", transform) &&
+        passed &= Check("Details displays world location in centimeters",
+                        GetDetailsTransformValues(DetailsTransformField::Location, original) ==
+                        glm::dvec3{150.0, -200.0, 700.0});
+
+        auto fractional = original;
+        passed &= Check("Details converts fractional centimeters back to world units",
+                        TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 0, "0.1", fractional) &&
+                        fractional.Location == glm::vec3{0.001f, -2.0f, 7.0f});
+
+        passed &= Check("Details edits a single location axis with centimeter exponent input",
+                        TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 2, "3e3", transform) &&
                         transform.Location == glm::vec3{1.5f, -2.0f, 30.0f} &&
                         transform.Rotation == original.Rotation && transform.Scale == original.Scale);
         passed &= Check("Details rejects incomplete, surplus, and non-finite input",
@@ -752,6 +832,7 @@ namespace
                         !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "1 2", transform) &&
                         !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "1, 2", transform) &&
                         !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "inf", transform) &&
+                        !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "4e40", transform) &&
                         !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 1, "1e90", transform) &&
                         !TryApplyDetailsTransformAxisInput(DetailsTransformField::Location, 3, "3", transform) &&
                         transform.Location == glm::vec3{1.5f, -2.0f, 30.0f});
@@ -908,6 +989,7 @@ int main()
         passed &= TestAssetSelectionContract(configuration);
         passed &= TestBatchDeletionContract(configuration);
         passed &= TestRenderableTransformContract(configuration);
+        passed &= TestTransformRenderPreview(configuration);
         passed &= TestRenderableGroupContract(configuration);
         passed &= TestObjectLabelContract(configuration);
         passed &= TestObjectComponentTraversalContract(configuration);

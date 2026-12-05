@@ -401,6 +401,44 @@ namespace LimenEditor
             return true;
         }
 
+        // 单帧渲染期间，用候选 TRS 暂时代替指定对象的场景 TRS。
+        // render 同步借用 const Scene 提交各个 Pass，回调内不能编辑、保存或替换场景。
+        // 返回 true 表示已调用 render。对象身份失效、原始 TRS 已改变或预览非法时返回 false。
+        template<typename Render>
+        [[nodiscard]] bool WithObjectTransformPreview(
+            const Limen::SceneObjectID id,
+            const Limen::SceneTransform &before,
+            const Limen::SceneTransform &preview,
+            Render &&render)
+        {
+            auto &scene = *m_Scene;
+            Limen::SceneObjectHandle handle{};
+            Limen::SceneTransform original;
+            if (!scene.TryFindObject(id, handle) ||
+                !scene.TryGetObjectTransform(handle, original) ||
+                !HasSameTransform(original, before) ||
+                !scene.SetObjectTransform(handle, preview))
+                return false;
+
+            // SceneRenderer 在回调中同步读取模型矩阵，回调退出后恢复正式场景。
+            // 即使渲染抛出异常，也保留松手提交和撤销所需的原始场景值。
+            struct RestoreTransform
+            {
+                Limen::Scene &Scene;
+                Limen::SceneObjectHandle Handle;
+                Limen::SceneTransform Original;
+
+                ~RestoreTransform()
+                {
+                    static_cast<void>(Scene.SetObjectTransform(Handle, Original));
+                }
+            };
+            const RestoreTransform restore{scene, handle, original};
+
+            std::invoke(std::forward<Render>(render), std::as_const(scene));
+            return true;
+        }
+
         [[nodiscard]]
         bool UndoTransformEdit()
         {
@@ -447,9 +485,7 @@ namespace LimenEditor
             if (!after.IsFinite() || !TryGetSelectedObjectTransform(before))
                 return false;
 
-            if (before.Location == after.Location &&
-                before.Rotation == after.Rotation &&
-                before.Scale == after.Scale)
+            if (HasSameTransform(before, after))
                 return true;
 
             const TransformEdit edit{
@@ -636,6 +672,13 @@ namespace LimenEditor
         bool m_IsDirty = false;
 
     private:
+        // 编辑历史和渲染预览都按原始 TRS 分量判断是否仍是同一次编辑。
+        [[nodiscard]] static bool HasSameTransform(
+            const Limen::SceneTransform &a, const Limen::SceneTransform &b) noexcept
+        {
+            return a.Location == b.Location && a.Rotation == b.Rotation && a.Scale == b.Scale;
+        }
+
         // 管的是场景有没有未保存的编辑
         void MarkDirty() noexcept
         {

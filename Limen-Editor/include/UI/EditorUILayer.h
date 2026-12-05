@@ -20,6 +20,7 @@
 #include "Limen/Input/Input.h"
 #include "Limen/Application/Application.h"
 #include "Limen/Events/KeyEvent.h"
+#include "Limen/Tool/LStaticArray.h"
 #include "Limen/Math/AxisAlignedBoundingBox.h"
 #include "Limen/Scene/SceneRenderer.h"
 #include "Limen/Renderer/PerspectiveCameraController.h"
@@ -36,7 +37,7 @@
 
 namespace LimenEditor
 {
-    // 编辑器专用 UI Layer：管理当前单窗口占位布局及右侧分隔条的交互状态。
+    // 编辑器专用 UI Layer 管理主窗口的停靠布局、分隔条和面板输入。
     class EditorUILayer final : public Limen::Layer
     {
     public:
@@ -60,6 +61,7 @@ namespace LimenEditor
 
         // 应用在 OnAttach 返回后调用，此时模型和内置几何可以使用当前图形 Context。
         void OpenSceneFromPath(const std::filesystem::path &path);
+
         void QueueSceneAction(SceneToolbarAction action, Limen::AssetID sceneAsset = {}) noexcept;
 
         // 等原生关闭回调返回后在主线程调用。返回 false 时保留窗口与编辑会话。
@@ -70,13 +72,18 @@ namespace LimenEditor
             return m_Session && !m_RunningSceneAction && m_Session->DeleteSelectedObjects();
         }
 
-        // 每帧把会话场景渲染到与中央区域像素尺寸一致的离屏目标
+        // 每帧把会话场景渲染到与当前视口槽位像素尺寸一致的离屏目标。
         void OnUpdate(Limen::DeltaTime &deltaTime) override
         {
             const auto action = std::exchange(m_PendingSceneAction, SceneToolbarAction::None);
             const auto sceneAsset = std::exchange(m_PendingSceneAsset, Limen::AssetID{});
             if (action != SceneToolbarAction::None && m_Session)
                 RunSceneAction(action, sceneAsset);
+
+            // 如果焦点切换导致释放事件丢失，取消停靠而不提交。
+            if (m_PanelDrag.Source != EditorDockPanel::None &&
+                !Limen::Input::IsMouseButtonPressed(Limen::MouseButton::Left))
+                m_PanelDrag = {};
 
             if (!m_Session || !m_ViewportPanel.IsReady())
                 return;
@@ -104,6 +111,10 @@ namespace LimenEditor
             if (m_RunningSceneAction)
                 return;
 
+            // 拖动面板的释放不能穿透到视口拾取、资源放置或分隔条。
+            if (HandlePanelDockEvent(event))
+                return;
+
             // dispatcher 只在本次事件调用期间存在，用于按事件类型调用对应回调。
             Limen::EventDispatcher dispatcher(event);
 
@@ -119,7 +130,8 @@ namespace LimenEditor
                         return false;
                     if (HandleSceneShortcut(key))
                         return true;
-                    return m_DetailsPanel.OnKeyPressed(*m_Session, key.GetKeyCode()) || HandleWorkspaceShortcut(key);
+                    return m_DetailsPanel.OnKeyPressed(*m_Session, key.GetKeyCode()) ||
+                           HandleGizmoShortcut(key) || HandleWorkspaceShortcut(key);
                 });
             if (event.IsHandled())
                 return;
@@ -147,10 +159,10 @@ namespace LimenEditor
                     }
 
                     const PlacementToolbarAction action =
-                        m_PlacementToolbar.OnMousePressed(
-                            x,
-                            y,
-                            std::chrono::steady_clock::now());
+                            m_PlacementToolbar.OnMousePressed(
+                                x,
+                                y,
+                                std::chrono::steady_clock::now());
                     if (action == PlacementToolbarAction::PlaceCube)
                     {
                         static_cast<void>(PlaceCube());
@@ -177,8 +189,13 @@ namespace LimenEditor
             if (event.IsHandled())
                 return;
 
+            if ((m_WorkspaceLayout.Center.Width > 0.0f || event.GetEventType() == Limen::EventType::MouseButtonReleased)
+                &&
+                m_ViewportPanel.OnEvent(m_Session.get(),event))
+                return;
+
             // 工具栏与资源抽屉先消费自己的输入，随后才进入场景视口。
-            if ((m_WorkspaceLayout.Center.Width > 0.0f && m_ViewportPanel.OnEvent(event)) || event.IsHandled())
+            if (event.IsHandled())
                 return;
 
             // 视口左键：射线拾取对象；Cmd/Ctrl 支持增选。
@@ -192,11 +209,14 @@ namespace LimenEditor
                     const auto [x, y] = Limen::Input::GetMousePos();
                     if (!m_WorkspaceLayout.Center.Contains(x, y))
                         return false;
+                    // 先命中和锁定变换手柄。未命中的左键继续拾取场景物体。
+                    if (m_ViewportPanel.TryBeginTransformGizmo(*m_Session, x, y))
+                        return true;
                     const bool toggle =
-                        Limen::Input::IsKeyPressed(Limen::KeyCode::LeftSuper) ||
-                        Limen::Input::IsKeyPressed(Limen::KeyCode::RightSuper) ||
-                        Limen::Input::IsKeyPressed(Limen::KeyCode::LeftControl) ||
-                        Limen::Input::IsKeyPressed(Limen::KeyCode::RightControl);
+                            Limen::Input::IsKeyPressed(Limen::KeyCode::LeftSuper) ||
+                            Limen::Input::IsKeyPressed(Limen::KeyCode::RightSuper) ||
+                            Limen::Input::IsKeyPressed(Limen::KeyCode::LeftControl) ||
+                            Limen::Input::IsKeyPressed(Limen::KeyCode::RightControl);
 
                     return m_ViewportPanel.PickAndSelect(
                         *m_Session, x, y, toggle);
@@ -214,7 +234,7 @@ namespace LimenEditor
 
                     const auto [x, y] = Limen::Input::GetMousePos();
                     const ContentBrowserAction action =
-                        m_ContentBrowser.OnMousePressed(*m_Session, x, y);
+                            m_ContentBrowser.OnMousePressed(*m_Session, x, y);
 
                     if (action == ContentBrowserAction::ActivateAsset)
                     {
@@ -244,21 +264,21 @@ namespace LimenEditor
                     if (!m_WorkspaceLayout.Outliner.Contains(x, y))
                         return false;
                     const bool toggleDown =
-                        Limen::Input::IsKeyPressed(Limen::KeyCode::LeftSuper) ||
-                        Limen::Input::IsKeyPressed(Limen::KeyCode::RightSuper) ||
-                        Limen::Input::IsKeyPressed(Limen::KeyCode::LeftControl) ||
-                        Limen::Input::IsKeyPressed(Limen::KeyCode::RightControl);
+                            Limen::Input::IsKeyPressed(Limen::KeyCode::LeftSuper) ||
+                            Limen::Input::IsKeyPressed(Limen::KeyCode::RightSuper) ||
+                            Limen::Input::IsKeyPressed(Limen::KeyCode::LeftControl) ||
+                            Limen::Input::IsKeyPressed(Limen::KeyCode::RightControl);
                     const bool rangeDown =
-                        Limen::Input::IsKeyPressed(Limen::KeyCode::LeftShift) ||
-                        Limen::Input::IsKeyPressed(Limen::KeyCode::RightShift);
+                            Limen::Input::IsKeyPressed(Limen::KeyCode::LeftShift) ||
+                            Limen::Input::IsKeyPressed(Limen::KeyCode::RightShift);
 
                     const OutlinerPanelAction action =
-                        m_Outliner.OnMousePressed(
-                            *m_Session,
-                            x,
-                            y,
-                            toggleDown,
-                            rangeDown);
+                            m_Outliner.OnMousePressed(
+                                *m_Session,
+                                x,
+                                y,
+                                toggleDown,
+                                rangeDown);
 
                     return action == OutlinerPanelAction::SelectionChanged;
                 });
@@ -269,7 +289,7 @@ namespace LimenEditor
                 [this](const Limen::MouseMovedEvent &move)
                 {
                     const bool wasDragging =
-                        m_ContentBrowser.IsDraggingAsset();
+                            m_ContentBrowser.IsDraggingAsset();
                     m_ContentBrowser.OnMouseMoved(
                         move.GetX(),
                         move.GetY());
@@ -376,33 +396,60 @@ namespace LimenEditor
 
     private:
         bool HandleSceneShortcut(const Limen::KeyPressedEvent &key);
+
+        bool HandleGizmoShortcut(const Limen::KeyPressedEvent &key);
+
         bool HandleWorkspaceShortcut(const Limen::KeyPressedEvent &key);
+
         bool HandleWorkspaceClick(float x, float y);
+
+        // 鼠标捕获期间只处理当前面板移动。命中位置使用窗口逻辑坐标。
+        [[nodiscard]] bool HandlePanelDockEvent(Limen::Event &event);
+
+        void DrawPanelDockControls(const Limen::Window &window) const;
+
         [[nodiscard]] EditorUILayoutResult CalculateWorkspaceLayout(const Limen::Window &window) const;
+
         void ResetWorkspaceHitAreas();
+
         void ToggleContentDrawer();
+
         void ToggleExpandedViewport();
+
         void ResizeContentDrawer(float mouseY);
+
         void ResizeDetailsDock(float mouseY);
+
         void DrawWorkspaceHeader(const Limen::Window &window, const UIRect &top);
+
         void DrawViewportToolbar(const Limen::Window &window, const UIRect &rect);
+
         void DrawWorkspaceStatusBar(const Limen::Window &window, const UIRect &rect);
+
         void DrawAssetDragPreview(const Limen::Window &window) const;
+
         void LoadWorkspaceFont(std::string_view sceneLabel = {});
+
         void ActivateSelectedAsset();
+
         [[nodiscard]] bool BeginSceneAction();
+
         void RunSceneAction(SceneToolbarAction action, Limen::AssetID sceneAsset);
+
         [[nodiscard]] std::filesystem::path PickSceneToOpen(Limen::AssetID sceneAsset);
+
         [[nodiscard]] std::filesystem::path GetSceneDialogDirectory() const;
+
         [[nodiscard]] bool SaveActiveScene(bool saveAs);
+
         [[nodiscard]] bool ConfirmSceneReplacement();
 
         bool PlaceCube()
         {
             Limen::SceneTransform placementTransform;
             if (!m_ViewportPanel.TryGetPlacementTransform(
-                    placementTransform,
-                    m_PlacementDistance))
+                placementTransform,
+                m_PlacementDistance))
             {
                 ShowStatus(
                     "Cannot place Cube: Scene viewport is not ready.",
@@ -438,8 +485,8 @@ namespace LimenEditor
         {
             Limen::SceneTransform placementTransform;
             if (!m_ViewportPanel.TryGetPlacementTransform(
-                    placementTransform,
-                    m_PlacementDistance))
+                placementTransform,
+                m_PlacementDistance))
             {
                 ShowStatus(
                     "Cannot place Point Light: Scene viewport is not ready.",
@@ -489,10 +536,10 @@ namespace LimenEditor
         {
             Limen::SceneTransform placementTransform;
             if (!m_ViewportPanel.TryGetPlacementTransformAt(
-                    x,
-                    y,
-                    placementTransform,
-                    m_PlacementDistance))
+                x,
+                y,
+                placementTransform,
+                m_PlacementDistance))
             {
                 LM_WARN("Editor place: drop position is outside the viewport");
                 ShowStatus(
@@ -526,11 +573,11 @@ namespace LimenEditor
             Limen::LArray<Limen::SceneObjectID> created;
             std::string spawnError;
             if (!m_AssetSpawner.SpawnSelectedAsset(
-                    *m_Session,
-                    m_SceneContent,
-                    placementTransform,
-                    created,
-                    &spawnError))
+                *m_Session,
+                m_SceneContent,
+                placementTransform,
+                created,
+                &spawnError))
             {
                 LM_WARN("Editor place: selected asset could not be instantiated");
                 ShowStatus(
@@ -571,8 +618,8 @@ namespace LimenEditor
 
             Limen::AssetRecord record;
             if (m_Session->GetAssetRegistry().TryFind(
-                    m_Session->GetSelectedAssetID(),
-                    record))
+                m_Session->GetSelectedAssetID(),
+                record))
             {
                 m_DragPreviewLabel.assign(
                     record.LogicalPath.data(),
@@ -582,9 +629,9 @@ namespace LimenEditor
             Limen::AxisAlignedBoundingBox bounds;
             std::string previewError;
             if (m_AssetSpawner.TryGetSelectedAssetBounds(
-                    *m_Session,
-                    bounds,
-                    &previewError))
+                *m_Session,
+                bounds,
+                &previewError))
             {
                 m_DragPreviewBounds = bounds;
                 m_HasDragPreviewBounds = true;
@@ -625,11 +672,20 @@ namespace LimenEditor
         bool m_ViewportExpanded = false;
         bool m_IsDraggingContentSplitter = false;
         bool m_IsDraggingDetailsSplitter = false;
+        struct PanelDockDrag
+        {
+            EditorDockPanel Source = EditorDockPanel::None;
+            glm::vec2 PressPosition{}; // 窗口逻辑坐标，用于忽略标题上的轻微抖动。
+            bool Moved = false;
+        };
+        EditorDockPlacement m_DockPlacement{};
+        PanelDockDrag m_PanelDrag{};
         // 命中使用最近一次完成绘制的区域。
         EditorUILayoutResult m_WorkspaceLayout{};
         UIRect m_ContentToggleRect{};
         UIRect m_FrameSelectionRect{};
         UIRect m_ExpandViewportRect{};
+        Limen::LStaticArray<UIRect, 3> m_GizmoModeRects{};
 
         Limen::Ref<EditorSession> m_Session;
 

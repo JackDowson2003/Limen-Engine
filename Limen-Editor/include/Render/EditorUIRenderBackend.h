@@ -70,5 +70,14 @@ namespace LimenEditor
             const glm::vec2 &position,
             const glm::vec2 &size
         ) = 0;
+
+        // 以窗口逻辑单位绘制线段，沿用当前 UI 裁剪区域。
+        virtual void DrawLine(
+            const Limen::Window &window,
+            const glm::vec2 &start,
+            const glm::vec2 &end,
+            float thickness,
+            const glm::vec4 &color
+            ) = 0;
     };
 }

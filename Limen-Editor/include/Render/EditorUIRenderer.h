@@ -35,6 +35,15 @@ namespace LimenEditor
             const glm::vec4 &color
         ) const;
 
+        // 绘制从 start 到 end 的线段。两端点为窗口逻辑坐标，thickness 沿中心线两侧均分。
+        void DrawLine(
+            const Limen::Window& window,
+            const glm::vec2 &start,
+            const glm::vec2 &end,
+            float thickness,
+            const glm::vec4 &color
+        ) const;
+
         // radius 使用逻辑窗口单位，范围从 0 到矩形短边的一半。
         void DrawRoundedRect(
             const Limen::Window &window,

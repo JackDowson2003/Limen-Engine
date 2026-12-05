@@ -1,10 +1,14 @@
+#include <cmath>
 #include <iostream>
+#include <limits>
 
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/mat4x4.hpp>
+#include <glm/trigonometric.hpp>
 #include <glm/vec2.hpp>
 
 #include "Limen/Math/AxisAlignedBoundingBox.h"
+#include "UI/EditorTransformGizmo.h"
 #include "UI/EditorViewportProjection.h"
 
 namespace
@@ -80,6 +84,81 @@ namespace
                   success;
         return success;
     }
+
+    bool TestGizmoRotation()
+    {
+        // 圆心在世界原点之外，斜射线验证交点计算确实使用了圆心和视线方向。
+        const glm::vec3 pivot{2.0f, -3.0f, 1.0f};
+        const glm::vec3 axis{0.0f, 0.0f, 1.0f};
+        const glm::vec3 down{0.0f, 0.0f, -1.0f};
+        glm::vec3 xRadial{};
+        glm::vec3 yRadial{};
+        bool success = Check("oblique view ray produces a unit rotation radial in world space",
+                             LimenEditor::TryGetGizmoRotationRadial(
+                                 {7.0f, -3.0f, 5.0f}, {-0.6f, 0.0f, -0.8f}, pivot, axis, xRadial) &&
+                             glm::length(xRadial - glm::vec3{1.0f, 0.0f, 0.0f}) < 1.0e-5f);
+        success = Check("rotation accepts a forward ray that starts on the plane",
+                        LimenEditor::TryGetGizmoRotationRadial(
+                            {2.0f, -1.0f, 1.0f}, down, pivot, axis, yRadial) &&
+                        yRadial == glm::vec3{0.0f, 1.0f, 0.0f}) && success;
+
+        const float quarterTurn = glm::radians(90.0f);
+        const float ccw = LimenEditor::SignedGizmoRotationRadians(xRadial, yRadial, axis);
+        const float cw = LimenEditor::SignedGizmoRotationRadians(yRadial, xRadial, axis);
+        success = Check("signed gizmo angle follows the right-hand rule",
+                        std::abs(ccw - quarterTurn) < 1.0e-5f &&
+                        std::abs(cw + quarterTurn) < 1.0e-5f) && success;
+
+        // 跨过 atan2 的 ±π 边界时，按前后径向求角差仍得到一小段连续转动。
+        const float angle = glm::radians(170.0f);
+        const glm::vec3 beforeWrap{std::cos(angle), std::sin(angle), 0.0f};
+        const glm::vec3 afterWrap{std::cos(angle), -std::sin(angle), 0.0f};
+        const float crossing = LimenEditor::SignedGizmoRotationRadians(beforeWrap, afterWrap, axis);
+        success = Check("dragging across the angular wrap produces a small signed step",
+                        std::abs(crossing - glm::radians(20.0f)) < 1.0e-5f) && success;
+
+        const glm::vec3 sentinel{11.0f, 12.0f, 13.0f};
+        const auto rejects = [&](const glm::vec3 &origin, const glm::vec3 &direction)
+        {
+            auto output = sentinel;
+            return !LimenEditor::TryGetGizmoRotationRadial(origin, direction, pivot, axis, output) &&
+                   output == sentinel;
+        };
+        success = Check("nearly edge-on rotation plane leaves the last radial intact",
+                        rejects({7.0f, -3.0f, 5.0f}, glm::normalize(glm::vec3{-1.0f, 0.0f, -0.04f}))) &&
+                  success;
+        success = Check("rotation rejects a plane hit behind the mouse ray",
+                        rejects({7.0f, -3.0f, 5.0f}, axis)) && success;
+        success = Check("rotation rejects a ray through the gizmo pivot",
+                        rejects({2.0f, -3.0f, 5.0f}, down)) && success;
+        success = Check("rotation rejects non-finite ray coordinates",
+                        rejects({2.0f, -3.0f, std::numeric_limits<float>::infinity()}, down)) && success;
+        return success;
+    }
+
+    bool TestGizmoScale()
+    {
+        using LimenEditor::ScaleGizmoAxisComponent;
+        bool success = Check("scale sensitivity is relative to projected handle world length",
+                             ScaleGizmoAxisComponent(2.0f, 0.5f, 1.0f) == 3.0f &&
+                             ScaleGizmoAxisComponent(2.0f, 1.0f, 2.0f) == 3.0f);
+        success = Check("scale preserves mirrored axes and clamps its ratio at both ends",
+                        ScaleGizmoAxisComponent(-2.0f, 0.5f, 1.0f) == -3.0f &&
+                        ScaleGizmoAxisComponent(-2.0f, -40.0f, 1.0f) == -0.02f &&
+                        ScaleGizmoAxisComponent(-2.0f, 200.0f, 1.0f) == -200.0f) && success;
+        success = Check("a zero scale recovers along positive movement",
+                        ScaleGizmoAxisComponent(0.0f, 0.5f, 1.0f) == 0.5f &&
+                        ScaleGizmoAxisComponent(0.0f, -0.5f, 1.0f) == 0.0f) && success;
+        success = Check("a stationary pointer or invalid handle preserves the original scale",
+                        std::signbit(ScaleGizmoAxisComponent(-0.0f, 0.0f, 1.0f)) &&
+                        ScaleGizmoAxisComponent(2.0f, 0.5f, 0.0f) == 2.0f &&
+                        ScaleGizmoAxisComponent(2.0f, std::numeric_limits<float>::infinity(), 1.0f) == 2.0f) &&
+                  success;
+        success = Check("scaling a maximum finite component saturates without wrapping or flipping sign",
+                        ScaleGizmoAxisComponent(-std::numeric_limits<float>::max(), 1.0f, 1.0f) ==
+                        -std::numeric_limits<float>::max()) && success;
+        return success;
+    }
 }
 
 int main()
@@ -136,6 +215,8 @@ int main()
               success;
 
     success = TestFrameBounds() && success;
+    success = TestGizmoRotation() && success;
+    success = TestGizmoScale() && success;
 
     if (success)
         std::cout << "Editor viewport projection: PASS\n";

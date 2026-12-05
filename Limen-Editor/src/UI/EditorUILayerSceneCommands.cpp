@@ -51,6 +51,8 @@ namespace LimenEditor
             if (key.IsRepeat())
                 return true;
 
+            // Undo/Redo 是新的场景指令，先清掉暂存的视口拖动。
+            m_ViewportPanel.CancelTransformGizmo();
             const bool shift = Input::IsKeyPressed(KeyCode::LeftShift) || Input::IsKeyPressed(KeyCode::RightShift);
             if (shift)
                 static_cast<void>(m_Session->RedoTransformEdit());
@@ -77,6 +79,33 @@ namespace LimenEditor
         if (!key.IsRepeat())
             QueueSceneAction(action);
         return true;
+    }
+
+    bool EditorUILayer::HandleGizmoShortcut(const Limen::KeyPressedEvent &key)
+    {
+        using Limen::Input;
+        using Limen::KeyCode;
+        GizmoMode mode;
+        switch (key.GetKeyCode())
+        {
+            case KeyCode::Escape: return m_ViewportPanel.CancelTransformGizmo();
+            case KeyCode::W: mode = GizmoMode::Translate; break;
+            case KeyCode::E: mode = GizmoMode::Rotate; break;
+            case KeyCode::R: mode = GizmoMode::Scale; break;
+            default: return false;
+        }
+
+        // W/E 与相机移动键共用。光标在视口且未按住导航按钮时才切换工具。
+        const auto [x, y] = Input::GetMousePos();
+        if (!m_WorkspaceLayout.Center.Contains(x, y) ||
+            Input::IsMouseButtonPressed(Limen::MouseButton::Right) ||
+            Input::IsMouseButtonPressed(Limen::MouseButton::Middle) ||
+            Input::IsKeyPressed(KeyCode::LeftSuper) || Input::IsKeyPressed(KeyCode::RightSuper) ||
+            Input::IsKeyPressed(KeyCode::LeftControl) || Input::IsKeyPressed(KeyCode::RightControl) ||
+            Input::IsKeyPressed(KeyCode::LeftAlt) || Input::IsKeyPressed(KeyCode::RightAlt))
+            return false;
+
+        return m_ViewportPanel.TrySetGizmoMode(mode);
     }
 
     void EditorUILayer::QueueSceneAction(const SceneToolbarAction action, const Limen::AssetID sceneAsset) noexcept

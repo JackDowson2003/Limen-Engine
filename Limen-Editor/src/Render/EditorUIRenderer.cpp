@@ -87,6 +87,13 @@ namespace LimenEditor
             m_Backend->DrawSolidRect(window, position, size, color);
     }
 
+    void EditorUIRenderer::DrawLine(const Limen::Window &window, const glm::vec2 &start, const glm::vec2 &end,
+        const float thickness, const glm::vec4 &color) const
+    {
+        if (m_Backend)
+            m_Backend->DrawLine(window,start,end,thickness,color);
+    }
+
     void EditorUIRenderer::DrawRoundedRect(
         const Limen::Window &window,
         const glm::vec2 &position,

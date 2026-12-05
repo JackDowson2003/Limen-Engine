@@ -26,7 +26,9 @@ namespace LimenEditor
 {
     namespace
     {
-        std::string FormatFloat(const float value)
+        constexpr std::string_view kLocationLabel = "Location";
+
+        std::string FormatFloat(const double value)
         {
             std::ostringstream output;
             output.imbue(std::locale::classic());
@@ -34,12 +36,12 @@ namespace LimenEditor
             return output.str();
         }
 
-        std::string FormatVector(const glm::vec3 &value)
+        std::string FormatVector(const glm::dvec3 &value)
         {
             return FormatFloat(value.x) + ", " + FormatFloat(value.y) + ", " + FormatFloat(value.z);
         }
 
-        std::string FormatAxisValue(const float value, const int precision)
+        std::string FormatAxisValue(const double value, const int precision)
         {
             std::ostringstream output;
             output.imbue(std::locale::classic());
@@ -83,7 +85,8 @@ namespace LimenEditor
             const float contentWidth = rect.Width - theme.PanelPadding * 2.0f;
             // 栏宽不足时把值放到下一行，保持两部分都能阅读。
             const bool stack = contentWidth < 144.0f;
-            const float labelWidth = stack ? contentWidth : std::min(78.0f, contentWidth * 0.36f);
+            const float labelWidth = stack ? contentWidth
+                : std::max(renderer.MeasureTextWidth(fontAtlas, name), std::min(78.0f, contentWidth * 0.36f));
             const float valueOffset = stack ? 0.0f : labelWidth + 10.0f;
             const float valueY = y + (stack ? lineHeight + 2.0f : 0.0f);
             SidePanelDrawing::DrawText(window, renderer, fontAtlas, {left, y},
@@ -124,6 +127,7 @@ namespace LimenEditor
 
         float contentY = rect.Y + theme.PanelHeaderHeight + theme.SectionSpacing;
         const uint32_t selectedCount = session.GetSelectedObjectCount();
+
         if (selectedCount == 0)
         {
             SidePanelDrawing::DrawText(window, renderer, fontAtlas, {left, contentY},
@@ -170,11 +174,11 @@ namespace LimenEditor
                 theme,
                 rect,
                 contentY,
-                "Location",
+                kLocationLabel,
                 !available
                     ? "Unavailable"
                     : (sameTransform
-                           ? FormatVector(glm::vec3(first[3]))
+                           ? FormatVector(GetDetailsLocationInCentimeters(glm::vec3(first[3])))
                            : "Multiple values"));
         } else
         {
@@ -207,7 +211,7 @@ namespace LimenEditor
                 };
                 constexpr float fieldGap = 4.0f;
                 constexpr float fieldPadding = 5.0f;
-                constexpr float labelWidth = 82.0f;
+                const float labelWidth = std::max(82.0f, renderer.MeasureTextWidth(fontAtlas, kLocationLabel) + fieldGap);
                 // 窄栏把属性名移到上方，给三轴输入框预留整行宽度。
                 const bool stack = contentWidth < 270.0f;
                 const float fieldsOffset = stack ? 0.0f : labelWidth;
@@ -227,7 +231,7 @@ namespace LimenEditor
                     // 裁掉的输入框不注册命中范围，避免点击不可见的控件。
                     if (fieldWidth > 30.0f && fieldsY + fieldHeight <= rect.Y + rect.Height)
                     {
-                        const glm::vec3 values = GetDetailsTransformValues(field, transform);
+                        const glm::dvec3 values = GetDetailsTransformValues(field, transform);
                         const auto rowStart = static_cast<std::size_t>(field) * kDetailsTransformAxisCount;
                         for (std::size_t axis = 0; axis < kDetailsTransformAxisCount; ++axis)
                         {
@@ -254,7 +258,7 @@ namespace LimenEditor
                     }
                     contentY = fieldsY + fieldHeight + theme.RowSpacing;
                 };
-                drawTransformRow(DetailsTransformField::Location, "Location");
+                drawTransformRow(DetailsTransformField::Location, kLocationLabel);
                 drawTransformRow(DetailsTransformField::Rotation, "Rotation °");
                 drawTransformRow(DetailsTransformField::Scale, "Scale");
                 // 分隔条拖动或窗口缩小后，已经不可见的输入框应释放键盘焦点。
@@ -271,7 +275,7 @@ namespace LimenEditor
             else
             {
                 contentY = DrawPropertyRow(window, renderer, fontAtlas, theme, rect, contentY,
-                                           "Location", "Unavailable");
+                                           kLocationLabel, "Unavailable");
             }
 
             contentY = DrawSectionHeader(

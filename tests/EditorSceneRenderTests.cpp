@@ -652,15 +652,41 @@ int main()
             success = Check("spawned model renders readable pixels",
                             readable) && success;
 
-            if (readable)
+            if (readable && created.getSize() == 1)
             {
-                const int difference = std::max({
-                    std::abs(static_cast<int>(center[0]) - corner[0]),
-                    std::abs(static_cast<int>(center[1]) - corner[1]),
-                    std::abs(static_cast<int>(center[2]) - corner[2])
-                });
+                const auto differenceFromBackground = [&](const GLubyte *pixel)
+                {
+                    return std::max({
+                        std::abs(static_cast<int>(pixel[0]) - corner[0]),
+                        std::abs(static_cast<int>(pixel[1]) - corner[1]),
+                        std::abs(static_cast<int>(pixel[2]) - corner[2])
+                    });
+                };
                 success = Check("spawned model changes center pixel",
-                                difference > 4) && success;
+                                differenceFromBackground(center) > 4) && success;
+
+                // 拖动阶段只提交一次候选画面。旧位置应露出背景，新位置应出现模型。
+                auto preview = spawnedAuthoring;
+                preview.Location.x += 1.0f;
+                const bool wasDirty = session.IsDirty();
+                Limen::Renderer::BeginFrame();
+                const bool submitted = session.WithObjectTransformPreview(
+                    created[0], spawnedAuthoring, preview,
+                    [&](const Limen::Scene &scene) { spawnRenderer.Render(scene, spawnCamera); });
+                Limen::Renderer::EndFrame();
+
+                GLubyte oldPosition[4]{};
+                GLubyte newPosition[4]{};
+                success = Check("preview moves the model in the rendered viewport",
+                                submitted && ReadPixel(finalColor, 64, 64, 32, 32, oldPosition) &&
+                                ReadPixel(finalColor, 64, 64, 51, 32, newPosition) &&
+                                differenceFromBackground(oldPosition) <= 1 &&
+                                differenceFromBackground(newPosition) > 4) && success;
+                Limen::SceneTransform committed;
+                success = Check("preview rendering restores the committed position",
+                                session.TryGetObjectTransform(created[0], committed) &&
+                                committed.Location == spawnedAuthoring.Location &&
+                                session.IsDirty() == wasDirty) && success;
             }
         }
 

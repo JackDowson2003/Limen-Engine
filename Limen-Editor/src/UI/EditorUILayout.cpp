@@ -5,13 +5,58 @@
 
 namespace LimenEditor
 {
+    bool EditorDockPlacement::Swap(const EditorDockPanel source, const EditorDockPanel target) noexcept
+    {
+        if (source == EditorDockPanel::None || target == EditorDockPanel::None || source == target)
+            return false;
+
+        EditorDockPanel *sourceSlot = nullptr;
+        EditorDockPanel *targetSlot = nullptr;
+        for (auto &panel : m_Panels)
+        {
+            if (panel == source)
+                sourceSlot = &panel;
+            if (panel == target)
+                targetSlot = &panel;
+        }
+        if (!sourceSlot || !targetSlot)
+            return false;
+
+        std::swap(*sourceSlot, *targetSlot);
+        return true;
+    }
+
+    UIRect EditorUILayoutResult::GetDockPanelRect(const EditorDockPanel panel) const noexcept
+    {
+        switch (panel)
+        {
+            case EditorDockPanel::Scene:
+                return {Center.X, Center.Y - ViewportToolbar.Height, Center.Width,
+                        Center.Height + ViewportToolbar.Height};
+            case EditorDockPanel::Outliner: return Outliner;
+            case EditorDockPanel::Details: return Inspector;
+            case EditorDockPanel::Content: return Content;
+            case EditorDockPanel::None: return {};
+        }
+        return {};
+    }
+
+    EditorDockPanel EditorUILayoutResult::FindDockPanelAt(const float x, const float y) const noexcept
+    {
+        for (const auto panel : kEditorDockPanels)
+            if (GetDockPanelRect(panel).Contains(x, y))
+                return panel;
+        return EditorDockPanel::None;
+    }
+
     EditorUILayoutResult CalculateEditorUILayout(
         const float logicalWidth,
         const float logicalHeight,
         const float contentHeightRatio,
         const bool showContent,
         const bool viewportExpanded,
-        const float rightSplitRatio
+        const float rightSplitRatio,
+        const EditorDockPlacement &placement
     )
     {
         EditorUILayoutResult result{};
@@ -24,7 +69,7 @@ namespace LimenEditor
         constexpr float kCompactTopHeight = 62.0f;
         constexpr float kStackedTopHeight = 92.0f;
         constexpr float kStatusHeight = 30.0f;
-        constexpr float kMinViewportWidth = 400.0f;
+        constexpr float kMinMainWidth = 400.0f;
         constexpr float kViewportToolbarHeight = 35.0f;
         constexpr float kMinViewportHeightWithToolbar = 32.0f;
 
@@ -47,29 +92,32 @@ namespace LimenEditor
         constexpr float kMinPanelHeight = 78.0f;
         constexpr float kDetailsSplitterHeight = 4.0f;
 
-        const float availableRightWidth = logicalWidth - kMinViewportWidth;
+        // 先计算物理槽位，再把面板放入其中。拖动后分隔条位置不随面板迁移。
+        enum Slot : std::size_t { Main, RightTop, RightBottom, Tray, SlotCount };
+        UIRect slots[SlotCount]{};
+        const float availableRightWidth = logicalWidth - kMinMainWidth;
         const bool showRightColumn = !viewportExpanded && availableRightWidth >= kMinUsableRightWidth &&
                                      bodyHeight >= kMinPanelHeight * 2.0f + kDetailsSplitterHeight;
         const float rightWidth = showRightColumn
             ? std::min(availableRightWidth, std::clamp(logicalWidth * kRightColumnRatio, kMinRightWidth, kMaxRightWidth))
             : 0.0f;
-        const float viewportWidth = logicalWidth - rightWidth;
+        const float mainWidth = logicalWidth - rightWidth;
         if (showRightColumn)
         {
             const float availableHeight = bodyHeight - kDetailsSplitterHeight;
             const float ratio = std::isfinite(rightSplitRatio)
                 ? std::clamp(rightSplitRatio, 0.0f, 1.0f) : kDefaultEditorRightSplitRatio;
             // 右侧纵向分割独立于资源抽屉，任一极端拖动仍给两块面板留下空间。
-            const float outlinerHeight = std::clamp(availableHeight * ratio,
-                                                    kMinPanelHeight, availableHeight - kMinPanelHeight);
-            const float splitterY = topHeight + outlinerHeight;
-            result.Outliner = {viewportWidth, topHeight, rightWidth, outlinerHeight};
-            result.DetailsSplitter = {viewportWidth, splitterY, rightWidth, kDetailsSplitterHeight};
-            result.Inspector = {viewportWidth, splitterY + kDetailsSplitterHeight, rightWidth,
-                                availableHeight - outlinerHeight};
+            const float upperHeight = std::clamp(availableHeight * ratio,
+                                                  kMinPanelHeight, availableHeight - kMinPanelHeight);
+            const float splitterY = topHeight + upperHeight;
+            slots[RightTop] = {mainWidth, topHeight, rightWidth, upperHeight};
+            result.DetailsSplitter = {mainWidth, splitterY, rightWidth, kDetailsSplitterHeight};
+            slots[RightBottom] = {mainWidth, splitterY + kDetailsSplitterHeight, rightWidth,
+                                  availableHeight - upperHeight};
         }
 
-        float viewportBottom = statusY;
+        float mainBottom = statusY;
         if (showContent && !viewportExpanded)
         {
             constexpr float kContentSplitterHeight = 4.0f;
@@ -90,18 +138,42 @@ namespace LimenEditor
                 const float minContentHeight = std::min(kMinOpenContentHeight, maxContentHeight);
                 const float height = std::clamp(availableHeight * ratio, minContentHeight, maxContentHeight);
                 const float y = statusY - height;
-                viewportBottom = y - kContentSplitterHeight;
-                result.ContentSplitter = {0.0f, viewportBottom, viewportWidth, kContentSplitterHeight};
-                result.Content = {0.0f, y, viewportWidth, height};
+                mainBottom = y - kContentSplitterHeight;
+                result.ContentSplitter = {0.0f, mainBottom, mainWidth, kContentSplitterHeight};
+                slots[Tray] = {0.0f, y, mainWidth, height};
             }
         }
 
-        const float viewportBodyHeight = viewportBottom - topHeight;
-        const float viewportToolbarHeight = viewportBodyHeight >= kViewportToolbarHeight + kMinViewportHeightWithToolbar
-            ? kViewportToolbarHeight : 0.0f;
-        result.ViewportToolbar = {0.0f, topHeight, viewportWidth, viewportToolbarHeight};
-        result.Center = {0.0f, topHeight + viewportToolbarHeight, viewportWidth,
-                         viewportBodyHeight - viewportToolbarHeight};
+        slots[Main] = {0.0f, topHeight, mainWidth, mainBottom - topHeight};
+        const bool showTray = slots[Tray].Height > 0.0f;
+        result.DockingEnabled = showRightColumn && (showTray || !showContent);
+
+        // 空间不足时临时回退，下一次扩大窗口仍恢复用户的停靠位置。
+        EditorDockPlacement visiblePlacement = showRightColumn ? placement : EditorDockPlacement{};
+        if (!showContent)
+            static_cast<void>(visiblePlacement.Swap(visiblePlacement[Tray], EditorDockPanel::Content));
+        else if (!showTray && visiblePlacement[Tray] == EditorDockPanel::Scene)
+            static_cast<void>(visiblePlacement.Swap(visiblePlacement[Main], EditorDockPanel::Scene));
+
+        for (std::size_t i = 0; i < SlotCount; ++i)
+        {
+            const UIRect &rect = slots[i];
+            switch (visiblePlacement[i])
+            {
+                case EditorDockPanel::Scene:
+                {
+                    const float toolbarHeight = rect.Height >= kViewportToolbarHeight + kMinViewportHeightWithToolbar
+                        ? kViewportToolbarHeight : 0.0f;
+                    result.ViewportToolbar = {rect.X, rect.Y, rect.Width, toolbarHeight};
+                    result.Center = {rect.X, rect.Y + toolbarHeight, rect.Width, rect.Height - toolbarHeight};
+                    break;
+                }
+                case EditorDockPanel::Outliner: result.Outliner = rect; break;
+                case EditorDockPanel::Details: result.Inspector = rect; break;
+                case EditorDockPanel::Content: result.Content = rect; break;
+                case EditorDockPanel::None: break;
+            }
+        }
 
         return result;
     }

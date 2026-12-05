@@ -65,6 +65,58 @@ int main()
         !CheckNear("status bar ends at bottom edge", normal.Status.Y + normal.Status.Height, 900.0f))
         ++failures;
 
+    // 按身份换位，完整槽位负责停靠命中，视口渲染仍扣除其工具栏。
+    using LimenEditor::EditorDockPanel;
+    LimenEditor::EditorDockPlacement placement;
+    if (!Check("scene can swap with outliner", placement.Swap(EditorDockPanel::Scene, EditorDockPanel::Outliner)) ||
+        !Check("content can swap with details", placement.Swap(EditorDockPanel::Content, EditorDockPanel::Details)) ||
+        !Check("invalid drop does not rewrite placement", !placement.Swap(EditorDockPanel::Scene, EditorDockPanel::None)))
+        ++failures;
+    const auto rearranged = LimenEditor::CalculateEditorUILayout(
+        1600.0f, 900.0f, 0.24f, true, false, LimenEditor::kDefaultEditorRightSplitRatio, placement);
+    if (!Check("valid workspace exposes docking targets", rearranged.DockingEnabled) ||
+        !CheckNear("moved viewport uses full target slot width", rearranged.Center.Width, normal.Outliner.Width) ||
+        !CheckNear("moved viewport starts below its toolbar", rearranged.Center.Y,
+                   normal.Outliner.Y + rearranged.ViewportToolbar.Height) ||
+        !CheckNear("outliner moved to main area", rearranged.Outliner.Width, normal.Center.Width) ||
+        !CheckNear("content moved to right lower slot", rearranged.Content.Y, normal.Inspector.Y) ||
+        !CheckNear("details moved to lower main slot", rearranged.Inspector.Y, normal.Content.Y) ||
+        !CheckNear("right splitter keeps its physical position", rearranged.DetailsSplitter.X, normal.DetailsSplitter.X))
+        ++failures;
+    if (!Check("scene toolbar is part of scene dock target",
+               rearranged.FindDockPanelAt(rearranged.ViewportToolbar.X + 1.0f,
+                                          rearranged.ViewportToolbar.Y + 1.0f) == EditorDockPanel::Scene) ||
+        !Check("splitter never acts as drop target",
+               rearranged.FindDockPanelAt(rearranged.DetailsSplitter.X + 1.0f,
+                                          rearranged.DetailsSplitter.Y + 1.0f) == EditorDockPanel::None))
+        ++failures;
+
+    const auto rearrangedDrawerClosed = LimenEditor::CalculateEditorUILayout(
+        1600.0f, 900.0f, 0.24f, false, false, LimenEditor::kDefaultEditorRightSplitRatio, placement);
+    const auto rearrangedCompact = LimenEditor::CalculateEditorUILayout(
+        540.0f, 900.0f, 0.24f, true, false, LimenEditor::kDefaultEditorRightSplitRatio, placement);
+    const auto rearrangedExpanded = LimenEditor::CalculateEditorUILayout(
+        1600.0f, 900.0f, 0.24f, true, true, LimenEditor::kDefaultEditorRightSplitRatio, placement);
+    if (!Check("closed drawer always hides content by identity",
+               rearrangedDrawerClosed.Content.Height == 0.0f && rearrangedDrawerClosed.ContentSplitter.Height == 0.0f) ||
+        !CheckNear("hidden drawer leaves its displaced panel visible", rearrangedDrawerClosed.Inspector.Y, normal.Inspector.Y) ||
+        !Check("compact layout always retains scene tools", rearrangedCompact.Center.Width == 540.0f &&
+               !rearrangedCompact.DockingEnabled) ||
+        !Check("expanded scene fills all slots", rearrangedExpanded.Center.Width == 1600.0f &&
+               !rearrangedExpanded.DockingEnabled) ||
+        !Check("temporary layouts leave chosen placement intact",
+               placement[0] == EditorDockPanel::Outliner && placement[1] == EditorDockPanel::Scene))
+        ++failures;
+
+    LimenEditor::EditorDockPlacement sceneInTray;
+    if (!Check("scene can move to tray", sceneInTray.Swap(EditorDockPanel::Scene, EditorDockPanel::Content)))
+        ++failures;
+    const auto compactWithHiddenTray = LimenEditor::CalculateEditorUILayout(
+        1600.0f, 390.0f, 0.24f, true, false, LimenEditor::kDefaultEditorRightSplitRatio, sceneInTray);
+    if (!Check("when tray collapses vertically scene falls back to main", compactWithHiddenTray.Center.Height > 150.0f &&
+               !compactWithHiddenTray.DockingEnabled))
+        ++failures;
+
     const auto hidden = LimenEditor::CalculateEditorUILayout(1600.0f, 900.0f, 0.24f, false, false);
     if (!Check("closing the drawer clears both geometry and hit area",
                hidden.Content.Height == 0.0f && hidden.ContentSplitter.Height == 0.0f) ||

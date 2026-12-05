@@ -9,6 +9,45 @@ namespace LimenEditor
 {
     namespace
     {
+        struct GizmoToolbarButton
+        {
+            GizmoMode Mode;
+            std::string_view Label;
+            float Width;
+        };
+
+        constexpr GizmoToolbarButton kGizmoToolbarButtons[]{
+            {GizmoMode::Translate, "Move", 48.0f},
+            {GizmoMode::Rotate, "Rotate", 54.0f},
+            {GizmoMode::Scale, "Scale", 48.0f}
+        };
+
+        constexpr float kDockStripHeight = 19.0f;
+        constexpr float kDockPressDistance = 6.0f;
+
+        UIRect GetDockGrip(const EditorUILayoutResult &layout, const EditorDockPanel panel)
+        {
+            if (!layout.DockingEnabled)
+                return {};
+            if (panel == EditorDockPanel::Scene)
+            {
+                const auto &toolbar = layout.ViewportToolbar;
+                return {toolbar.X + 4.0f, toolbar.Y + 4.0f,
+                        std::min(toolbar.Width, 26.0f), std::max(toolbar.Height - 8.0f, 0.0f)};
+            }
+            const auto rect = layout.GetDockPanelRect(panel);
+            return {rect.X, rect.Y, rect.Width, std::min(rect.Height, kDockStripHeight)};
+        }
+
+        UIRect GetDockBody(const EditorUILayoutResult &layout, const EditorDockPanel panel)
+        {
+            auto rect = layout.GetDockPanelRect(panel);
+            const float gripHeight = GetDockGrip(layout, panel).Height;
+            rect.Y += gripHeight;
+            rect.Height -= gripHeight;
+            return rect;
+        }
+
         void DrawWorkspaceButton(
             const Limen::Window &window,
             const EditorUIRenderer &renderer,
@@ -84,7 +123,7 @@ namespace LimenEditor
         return CalculateEditorUILayout(static_cast<float>(window.GetWindowWidth()),
                                        static_cast<float>(window.GetWindowHeight()),
                                        m_ContentHeightRatio, m_Session && m_ContentDrawerOpen, m_ViewportExpanded,
-                                       m_DetailsSplitRatio);
+                                       m_DetailsSplitRatio, m_DockPlacement);
     }
 
     void EditorUILayer::OnUIRender(Limen::Window &window)
@@ -110,7 +149,7 @@ namespace LimenEditor
         fill(layout.Center, m_Theme.ViewportBackground);
         fill(layout.Inspector, m_Theme.PanelBackground);
         fill(layout.Content, m_Theme.PanelBackground);
-        m_ViewportPanel.Draw(window, m_UIRenderer, layout.Center);
+        m_ViewportPanel.Draw(window, m_UIRenderer, layout.Center, m_Session.get());
         DrawViewportToolbar(window, layout.ViewportToolbar);
 
         if (m_Session && m_FontAtlas && m_FontAtlas->IsBuilt())
@@ -118,23 +157,26 @@ namespace LimenEditor
             if (layout.Outliner.Width > 0.0f && layout.Outliner.Height > 0.0f)
             {
                 m_Outliner.Update(*m_Session);
-                m_Outliner.Draw(*m_Session, window, m_UIRenderer, *m_FontAtlas, m_Theme, layout.Outliner);
+                m_Outliner.Draw(*m_Session, window, m_UIRenderer, *m_FontAtlas, m_Theme,
+                                GetDockBody(layout, EditorDockPanel::Outliner));
             }
             if (layout.Inspector.Width > 0.0f && layout.Inspector.Height > 0.0f)
-                m_DetailsPanel.Draw(*m_Session, window, m_UIRenderer, *m_FontAtlas, m_Theme, layout.Inspector);
+                m_DetailsPanel.Draw(*m_Session, window, m_UIRenderer, *m_FontAtlas, m_Theme,
+                                    GetDockBody(layout, EditorDockPanel::Details));
             else
             {
                 m_DetailsPanel.CancelEdit();
                 m_DetailsPanel.ResetHitAreas();
             }
             if (showContent)
-                m_ContentBrowser.Draw(*m_Session, window, m_UIRenderer, *m_FontAtlas, m_Theme, layout.Content);
+                m_ContentBrowser.Draw(*m_Session, window, m_UIRenderer, *m_FontAtlas, m_Theme,
+                                      GetDockBody(layout, EditorDockPanel::Content));
             else
                 m_ContentBrowser.ResetLayout();
         }
 
-        if (layout.Outliner.Width > 0.0f)
-            fill({layout.Outliner.X, layout.Top.Height, 1.0f, layout.Status.Y - layout.Top.Height},
+        if (layout.DetailsSplitter.Width > 0.0f)
+            fill({layout.DetailsSplitter.X, layout.Top.Height, 1.0f, layout.Status.Y - layout.Top.Height},
                  m_Theme.PanelBorder);
 
         const auto [x, y] = Limen::Input::GetMousePos();
@@ -144,7 +186,52 @@ namespace LimenEditor
         fill(layout.DetailsSplitter, resizingDetails ? m_Theme.SelectionAccent : m_Theme.Splitter);
 
         DrawWorkspaceStatusBar(window, layout.Status);
+        DrawPanelDockControls(window);
         DrawAssetDragPreview(window);
+    }
+
+    void EditorUILayer::DrawPanelDockControls(const Limen::Window &window) const
+    {
+        if (!m_WorkspaceLayout.DockingEnabled)
+            return;
+
+        const auto [x, y] = Limen::Input::GetMousePos();
+        for (const auto panel : kEditorDockPanels)
+        {
+            const auto grip = GetDockGrip(m_WorkspaceLayout, panel);
+            if (grip.Width <= 0.0f || grip.Height <= 0.0f)
+                continue;
+
+            const bool active = grip.Contains(x, y) || m_PanelDrag.Source == panel;
+            m_UIRenderer.DrawSolidRect(window, {grip.X, grip.Y}, {grip.Width, grip.Height},
+                                       active ? m_Theme.ButtonHoverBackground : m_Theme.TopBarBackground);
+            // 六点把手独立于面板自己的标题按钮和内容命中区。
+            const auto color = active ? m_Theme.SelectionAccent : m_Theme.TextMuted;
+            for (int column = 0; column < 2; ++column)
+                for (int row = 0; row < 3; ++row)
+                    m_UIRenderer.DrawRoundedRect(
+                        window, {grip.X + 9.0f + static_cast<float>(column) * 4.0f,
+                                 grip.Y + grip.Height * 0.5f - 5.0f + static_cast<float>(row) * 4.0f},
+                        {2.0f, 2.0f}, color, 1.0f);
+        }
+
+        if (!m_PanelDrag.Moved)
+            return;
+        const auto target = m_WorkspaceLayout.FindDockPanelAt(x, y);
+        if (target == EditorDockPanel::None || target == m_PanelDrag.Source)
+            return;
+
+        // 预览只覆盖当前目标，松手后才交换两个槽位。
+        const auto rect = m_WorkspaceLayout.GetDockPanelRect(target);
+        auto overlay = m_Theme.SelectionAccent;
+        overlay.a = 0.10f;
+        m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y}, {rect.Width, rect.Height}, overlay);
+        constexpr float border = 2.0f;
+        const auto accent = m_Theme.SelectionAccent;
+        m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y}, {rect.Width, border}, accent);
+        m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y + rect.Height - border}, {rect.Width, border}, accent);
+        m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y}, {border, rect.Height}, accent);
+        m_UIRenderer.DrawSolidRect(window, {rect.X + rect.Width - border, rect.Y}, {border, rect.Height}, accent);
     }
 
     void EditorUILayer::DrawWorkspaceHeader(const Limen::Window &window, const UIRect &top)
@@ -210,6 +297,7 @@ namespace LimenEditor
     {
         m_FrameSelectionRect = {};
         m_ExpandViewportRect = {};
+        m_GizmoModeRects.fill({});
         if (rect.Width <= 0.0f || rect.Height <= 0.0f)
             return;
 
@@ -224,9 +312,13 @@ namespace LimenEditor
         const float textY = rect.Y + (rect.Height - font.GetLineHeight()) * 0.5f;
         const bool hasControls = m_Session && rect.Width >= 150.0f && rect.Height >= 28.0f;
         const bool hasFrameButton = hasControls && rect.Width >= 243.0f;
-        const float reservedWidth = hasFrameButton ? 168.0f : (hasControls ? 88.0f : 0.0f);
-        const float tabX = rect.X + 6.0f;
-        const float maxTabWidth = std::clamp(rect.Width - reservedWidth - 12.0f, 0.0f, 300.0f);
+        const bool hasGizmoButtons = hasFrameButton && rect.Width >= 460.0f;
+        const float viewControlsWidth = hasFrameButton ? 168.0f : (hasControls ? 88.0f : 0.0f);
+        constexpr float gizmoWidth = 170.0f;
+        const float reservedWidth = viewControlsWidth + (hasGizmoButtons ? gizmoWidth : 0.0f);
+        const float tabInset = m_WorkspaceLayout.DockingEnabled ? 34.0f : 6.0f;
+        const float tabX = rect.X + tabInset;
+        const float maxTabWidth = std::clamp(rect.Width - reservedWidth - tabInset - 6.0f, 0.0f, 300.0f);
         const auto label = m_Session ? m_Session->GetActiveSceneLabel() : std::string{"Scene"};
         const float labelWidth = m_UIRenderer.MeasureTextWidth(font, label);
         const float dirtyWidth = m_Session && m_Session->IsDirty() && maxTabWidth >= 42.0f ? 13.0f : 0.0f;
@@ -261,6 +353,23 @@ namespace LimenEditor
                 if (canFrame)
                     m_FrameSelectionRect = frame;
                 DrawWorkspaceButton(window, m_UIRenderer, font, m_Theme, frame, "Frame", false, canFrame);
+            }
+        }
+        if (hasGizmoButtons)
+        {
+            // 窄视口将空间留给场景标签与 Frame，W/E/R 仍可切换工具。
+            constexpr float height = 25.0f;
+            constexpr float gap = 5.0f;
+            const float y = rect.Y + (rect.Height - height) * 0.5f;
+            float x = rect.X + rect.Width - reservedWidth + gap;
+            for (std::size_t index = 0; index < m_GizmoModeRects.size(); ++index)
+            {
+                const auto &tool = kGizmoToolbarButtons[index];
+                const UIRect button{x, y, tool.Width, height};
+                m_GizmoModeRects[index] = button;
+                DrawWorkspaceButton(window, m_UIRenderer, font, m_Theme, button,
+                                    tool.Label, m_ViewportPanel.GetGizmoMode() == tool.Mode);
+                x += tool.Width + gap;
             }
         }
         m_UIRenderer.SetClipRect(window, {}, {});
@@ -315,6 +424,23 @@ namespace LimenEditor
 
     bool EditorUILayer::HandleWorkspaceClick(const float x, const float y)
     {
+        for (const auto panel : kEditorDockPanels)
+        {
+            if (!GetDockGrip(m_WorkspaceLayout, panel).Contains(x, y))
+                continue;
+            m_ViewportPanel.CancelNavigation();
+            m_PanelDrag = {.Source = panel, .PressPosition = {x, y}};
+            return true;
+        }
+
+        for (std::size_t index = 0; index < m_GizmoModeRects.size(); ++index)
+        {
+            if (!m_GizmoModeRects[index].Contains(x, y))
+                continue;
+            static_cast<void>(m_ViewportPanel.TrySetGizmoMode(kGizmoToolbarButtons[index].Mode));
+            return true;
+        }
+
         if (m_ContentToggleRect.Contains(x, y))
             ToggleContentDrawer();
         else if (m_ExpandViewportRect.Contains(x, y))
@@ -331,6 +457,45 @@ namespace LimenEditor
         else
             return false;
         return true;
+    }
+
+    bool EditorUILayer::HandlePanelDockEvent(Limen::Event &event)
+    {
+        if (m_PanelDrag.Source == EditorDockPanel::None)
+            return false;
+
+        Limen::EventDispatcher dispatcher(event);
+        dispatcher.Dispatch<Limen::MouseMovedEvent>([this](const Limen::MouseMovedEvent &move)
+        {
+            const auto delta = glm::vec2{move.GetX(), move.GetY()} - m_PanelDrag.PressPosition;
+            m_PanelDrag.Moved |= glm::dot(delta, delta) >= kDockPressDistance * kDockPressDistance;
+            return true;
+        });
+        dispatcher.Dispatch<Limen::MouseButtonReleasedEvent>([this](const Limen::MouseButtonReleasedEvent &release)
+        {
+            if (release.GetButton() != Limen::MouseButton::Left)
+                return true;
+
+            const auto drag = std::exchange(m_PanelDrag, {});
+            const auto [x, y] = Limen::Input::GetMousePos();
+            const auto target = m_WorkspaceLayout.FindDockPanelAt(x, y);
+            if (drag.Moved && m_DockPlacement.Swap(drag.Source, target))
+            {
+                // 清除旧槽位命中数据，下一帧用新的布局重建。
+                ResetWorkspaceHitAreas();
+            }
+            return true;
+        });
+        dispatcher.Dispatch<Limen::MouseButtonPressedEvent>([](const Limen::MouseButtonPressedEvent &) { return true; });
+        dispatcher.Dispatch<Limen::MouseScrolledEvent>([](const Limen::MouseScrolledEvent &) { return true; });
+        dispatcher.Dispatch<Limen::KeyPressedEvent>([this](const Limen::KeyPressedEvent &key)
+        {
+            if (key.GetKeyCode() != Limen::KeyCode::Escape)
+                return false;
+            m_PanelDrag = {};
+            return true;
+        });
+        return event.IsHandled();
     }
 
     bool EditorUILayer::HandleWorkspaceShortcut(const Limen::KeyPressedEvent &key)
@@ -373,6 +538,8 @@ namespace LimenEditor
     void EditorUILayer::ResetWorkspaceHitAreas()
     {
         m_WorkspaceLayout = {};
+        m_PanelDrag = {};
+        m_GizmoModeRects.fill({});
         m_ContentToggleRect = {};
         m_FrameSelectionRect = {};
         m_ExpandViewportRect = {};
@@ -423,9 +590,10 @@ namespace LimenEditor
     void EditorUILayer::ResizeDetailsDock(const float mouseY)
     {
         const auto layout = CalculateWorkspaceLayout(Limen::Application::GetApp().GetWindow());
-        const float height = layout.Outliner.Height + layout.Inspector.Height;
+        // 比例按右侧物理列计算，面板换位后仍只调整两个槽位的高度。
+        const float height = layout.Status.Y - layout.Top.Height - layout.DetailsSplitter.Height;
         if (layout.DetailsSplitter.Height > 0.0f && height > 0.0f && std::isfinite(mouseY))
-            m_DetailsSplitRatio = std::clamp((mouseY - layout.Outliner.Y) / height, 0.0f, 1.0f);
+            m_DetailsSplitRatio = std::clamp((mouseY - layout.Top.Height) / height, 0.0f, 1.0f);
     }
 
     void EditorUILayer::DrawAssetDragPreview(const Limen::Window &window) const

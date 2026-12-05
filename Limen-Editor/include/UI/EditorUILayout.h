@@ -3,6 +3,7 @@
 //
 
 #pragma once
+#include <cstddef>
 #include <cstdint>
 
 #include "Limen/Scene/Scene.h"
@@ -44,18 +45,52 @@ namespace LimenEditor
         uint32_t framebufferHeight
     );
 
+    // 面板身份随拖动迁移，分隔条仍归窗口中的停靠槽位。
+    enum class EditorDockPanel : uint8_t
+    {
+        None,
+        Scene,
+        Outliner,
+        Details,
+        Content
+    };
+
+    inline constexpr EditorDockPanel kEditorDockPanels[]{
+        EditorDockPanel::Scene, EditorDockPanel::Outliner, EditorDockPanel::Details, EditorDockPanel::Content
+    };
+
+    // 从主区、侧栏上方、侧栏下方、底部依次保存四个槽位的归属。
+    class EditorDockPlacement
+    {
+    public:
+        [[nodiscard]] EditorDockPanel operator[](std::size_t index) const noexcept { return m_Panels[index]; }
+
+        // 交换已有面板的位置，保证每个面板始终只占一个槽。
+        [[nodiscard]] bool Swap(EditorDockPanel source, EditorDockPanel target) noexcept;
+
+    private:
+        EditorDockPanel m_Panels[4]{
+            EditorDockPanel::Scene, EditorDockPanel::Outliner, EditorDockPanel::Details, EditorDockPanel::Content
+        };
+    };
+
     // 一次布局计算的结果；尚未包含绘制命令或面板对象。
     struct EditorUILayoutResult
     {
         UIRect Top{};              // 全局顶部工具栏
         UIRect ViewportToolbar{};  // 视口操作区，位于实际渲染区域之上
-        UIRect Center{};           // 左侧视口渲染区域
-        UIRect Outliner{};         // 右侧上方的场景对象树
-        UIRect DetailsSplitter{}; // 对象树与属性面板之间的横向分隔条
-        UIRect Inspector{};        // 右侧下方的属性面板
-        UIRect ContentSplitter{};  // 资源抽屉上沿的横向分隔条
-        UIRect Content{};          // 视口下方的资源抽屉
+        UIRect Center{};           // 场景视口渲染区域，不含视口工具栏
+        UIRect Outliner{};         // 场景对象树所在槽位
+        UIRect DetailsSplitter{}; // 右侧两个槽位之间的横向分隔条
+        UIRect Inspector{};        // 属性面板所在槽位
+        UIRect ContentSplitter{};  // 左侧两个槽位之间的横向分隔条
+        UIRect Content{};          // 资源浏览器所在槽位
         UIRect Status{};           // 底部状态和抽屉入口
+        bool DockingEnabled = false; // 紧凑或最大化布局临时收起停靠把手。
+
+        // 返回包含标题栏的完整区域，供停靠命中和预览使用。
+        [[nodiscard]] UIRect GetDockPanelRect(EditorDockPanel panel) const noexcept;
+        [[nodiscard]] EditorDockPanel FindDockPanelAt(float x, float y) const noexcept;
     };
 
     // 尺寸与输出使用左上角原点的逻辑坐标。抽屉与 Outliner 的比例均基于各自扣除分隔条后的高度。
@@ -66,7 +101,8 @@ namespace LimenEditor
         float contentHeightRatio,
         bool showContent,
         bool viewportExpanded,
-        float rightSplitRatio = kDefaultEditorRightSplitRatio
+        float rightSplitRatio = kDefaultEditorRightSplitRatio,
+        const EditorDockPlacement &placement = {}
     );
 
     // 根据首行 Y、行高和鼠标 Y 求列表行号；不在任何行内返回 -1。
