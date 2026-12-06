@@ -27,13 +27,15 @@ namespace LimenEditor
     class DetailsPanel final
     {
     public:
+        // preview 由调用方按当前选中对象取得，只在本次绘制中借用。
         void Draw(
             const EditorSession &session,
             const Limen::Window &window,
             const EditorUIRenderer &renderer,
             const Limen::FontAtlas &fontAtlas,
             const EditorTheme &theme,
-            const UIRect &rect
+            const UIRect &rect,
+            const Limen::SceneTransform *preview = nullptr
         );
 
         [[nodiscard]] bool OnMousePressed(EditorSession &session, float x, float y);

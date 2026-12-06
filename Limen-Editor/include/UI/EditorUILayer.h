@@ -80,10 +80,14 @@ namespace LimenEditor
             if (action != SceneToolbarAction::None && m_Session)
                 RunSceneAction(action, sceneAsset);
 
-            // 如果焦点切换导致释放事件丢失，取消停靠而不提交。
-            if (m_PanelDrag.Source != EditorDockPanel::None &&
+            // 释放事件丢失时结束捕获，尺寸保留到最后一次有效采样。
+            if ((m_PanelDrag.Source != EditorDockPanel::None ||
+                 m_DockResize.Splitter != EditorDockSplitter::None) &&
                 !Limen::Input::IsMouseButtonPressed(Limen::MouseButton::Left))
+            {
                 m_PanelDrag = {};
+                m_DockResize = {};
+            }
 
             if (!m_Session || !m_ViewportPanel.IsReady())
                 return;
@@ -111,8 +115,8 @@ namespace LimenEditor
             if (m_RunningSceneAction)
                 return;
 
-            // 拖动面板的释放不能穿透到视口拾取、资源放置或分隔条。
-            if (HandlePanelDockEvent(event))
+            // 面板换位和分隔条调整优先处理捕获的鼠标，避免落入场景拾取和资源放置。
+            if (HandleWorkspaceDragEvent(event))
                 return;
 
             // dispatcher 只在本次事件调用期间存在，用于按事件类型调用对应回调。
@@ -344,37 +348,12 @@ namespace LimenEditor
             if (event.IsHandled())
                 return;
 
-            dispatcher.Dispatch<Limen::MouseButtonReleasedEvent>(
-                [this](const Limen::MouseButtonReleasedEvent &release)
-                {
-                    if (release.GetButton() != Limen::MouseButton::Left)
-                        return false;
-
-                    if (m_IsDraggingContentSplitter)
-                    {
-                        ResizeContentDrawer(Limen::Input::GetMouseY());
-                        m_IsDraggingContentSplitter = false;
-                        return true;
-                    }
-                    if (m_IsDraggingDetailsSplitter)
-                    {
-                        ResizeDetailsDock(Limen::Input::GetMouseY());
-                        m_IsDraggingDetailsSplitter = false;
-                        return true;
-                    }
-                    return false;
-                });
-            if (event.IsHandled())
-                return;
-
             dispatcher.Dispatch<Limen::WindowResizeEvent>(
                 [this](const Limen::WindowResizeEvent &)
                 {
                     ResetWorkspaceHitAreas();
                     m_SceneToolbar.Reset();
                     m_PlacementToolbar.UpdateLayout({}, 0.0f);
-                    m_IsDraggingContentSplitter = false;
-                    m_IsDraggingDetailsSplitter = false;
                     m_ViewportPanel.CancelNavigation();
                     return false;
                 });
@@ -403,8 +382,8 @@ namespace LimenEditor
 
         bool HandleWorkspaceClick(float x, float y);
 
-        // 鼠标捕获期间只处理当前面板移动。命中位置使用窗口逻辑坐标。
-        [[nodiscard]] bool HandlePanelDockEvent(Limen::Event &event);
+        // 鼠标被工作区捕获时，在逻辑坐标中处理换位或分隔条调整。
+        [[nodiscard]] bool HandleWorkspaceDragEvent(Limen::Event &event);
 
         void DrawPanelDockControls(const Limen::Window &window) const;
 
@@ -415,10 +394,6 @@ namespace LimenEditor
         void ToggleContentDrawer();
 
         void ToggleExpandedViewport();
-
-        void ResizeContentDrawer(float mouseY);
-
-        void ResizeDetailsDock(float mouseY);
 
         void DrawWorkspaceHeader(const Limen::Window &window, const UIRect &top);
 
@@ -666,20 +641,25 @@ namespace LimenEditor
 
         // 本 Layer 按值拥有 UI 绘制器；OnAttach 初始化，OnDetach 在 Context 销毁前关闭。
         EditorUIRenderer m_UIRenderer;
-        float m_ContentHeightRatio = 0.24f;
-        float m_DetailsSplitRatio = kDefaultEditorRightSplitRatio;
         bool m_ContentDrawerOpen = true;
         bool m_ViewportExpanded = false;
-        bool m_IsDraggingContentSplitter = false;
-        bool m_IsDraggingDetailsSplitter = false;
         struct PanelDockDrag
         {
             EditorDockPanel Source = EditorDockPanel::None;
             glm::vec2 PressPosition{}; // 窗口逻辑坐标，用于忽略标题上的轻微抖动。
             bool Moved = false;
         };
+        struct DockResizeDrag
+        {
+            EditorDockSplitter Splitter = EditorDockSplitter::None;
+            glm::vec2 GrabOffset{}; // 光标离分隔条左上角的偏移，按下时尺寸保持原值。
+            EditorDockSizing Before{}; // Esc 恢复按下前的整份尺寸设置。
+            EditorUILayoutResult StartLayout{}; // 一次拖动内，另一侧宽度和尺寸限制使用同一帧基准。
+        };
         EditorDockPlacement m_DockPlacement{};
+        EditorDockSizing m_DockSizing{};
         PanelDockDrag m_PanelDrag{};
+        DockResizeDrag m_DockResize{};
         // 命中使用最近一次完成绘制的区域。
         EditorUILayoutResult m_WorkspaceLayout{};
         UIRect m_ContentToggleRect{};
@@ -693,7 +673,7 @@ namespace LimenEditor
 
         // Editor 统一主题色；后续所有面板只从这里取颜色和间距。
         EditorTheme m_Theme;
-        // 底部资源抽屉拥有卡片布局与资产选择交互。
+        // 资源浏览器拥有卡片布局和资产交互，工作区决定它停靠在哪个槽位。
         ContentBrowserPanel m_ContentBrowser;
         // 拖拽放置沿相机视线的距离，滚轮可调。
         float m_PlacementDistance = 4.0f;

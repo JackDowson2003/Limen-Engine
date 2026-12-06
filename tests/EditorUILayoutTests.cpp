@@ -98,14 +98,121 @@ int main()
     const auto rearrangedExpanded = LimenEditor::CalculateEditorUILayout(
         1600.0f, 900.0f, 0.24f, true, true, LimenEditor::kDefaultEditorRightSplitRatio, placement);
     if (!Check("closed drawer always hides content by identity",
-               rearrangedDrawerClosed.Content.Height == 0.0f && rearrangedDrawerClosed.ContentSplitter.Height == 0.0f) ||
-        !CheckNear("hidden drawer leaves its displaced panel visible", rearrangedDrawerClosed.Inspector.Y, normal.Inspector.Y) ||
+               rearrangedDrawerClosed.Content.Height == 0.0f) ||
+        !CheckNear("other panel keeps its bottom slot when content closes",
+                   rearrangedDrawerClosed.Inspector.Y, rearranged.Inspector.Y) ||
         !Check("compact layout always retains scene tools", rearrangedCompact.Center.Width == 540.0f &&
                !rearrangedCompact.DockingEnabled) ||
         !Check("expanded scene fills all slots", rearrangedExpanded.Center.Width == 1600.0f &&
                !rearrangedExpanded.DockingEnabled) ||
         !Check("temporary layouts leave chosen placement intact",
                placement[0] == EditorDockPanel::Outliner && placement[1] == EditorDockPanel::Scene))
+        ++failures;
+
+    using LimenEditor::EditorDockSizing;
+    using LimenEditor::EditorDockSlot;
+    using LimenEditor::EditorDockSplitter;
+    // 空左列只在拖动时接受停靠，首次布局保留之前的 Scene 和抽屉尺寸。
+    if (!Check("empty left edge is a drop target over the scene",
+               normal.FindDockSlotAt(12.0f, 100.0f) == EditorDockSlot::LeftTop &&
+               normal.FindDockPanelAt(12.0f, 100.0f) == EditorDockPanel::Scene &&
+               normal.LeftColumnSplitter.Width == 0.0f))
+        ++failures;
+
+    LimenEditor::EditorDockPlacement leftPlacement;
+    if (!Check("content moves from tray to an empty left slot",
+               leftPlacement.Move(EditorDockPanel::Content, EditorDockSlot::LeftTop)) ||
+        !Check("reject a no-op or invalid slot",
+               !leftPlacement.Move(EditorDockPanel::Content, EditorDockSlot::LeftTop) &&
+               !leftPlacement.Move(EditorDockPanel::Scene, EditorDockSlot::None)))
+        ++failures;
+    const auto contentLeft = LimenEditor::CalculateEditorUILayout(1600.0f, 900.0f, true, false, {}, leftPlacement);
+    if (!CheckNear("one left panel uses the full workspace height", contentLeft.Content.Height,
+                   contentLeft.Status.Y - contentLeft.Top.Height) ||
+        !Check("moving the only tray panel collapses that slot",
+               contentLeft.ContentSplitter.Height == 0.0f &&
+               contentLeft.GetDockDropRect(EditorDockSlot::Tray).Height > 0.0f) ||
+        !Check("second left slot accepts a drop within the current column",
+               contentLeft.FindDockSlotAt(30.0f, contentLeft.Status.Y - 20.0f) == EditorDockSlot::LeftBottom) ||
+        !Check("left column separator is a resize grip, not a drop target",
+               contentLeft.FindDockSplitterAt(contentLeft.LeftColumnSplitter.X + 1.0f, 100.0f) ==
+                   EditorDockSplitter::LeftColumn &&
+               contentLeft.FindDockSlotAt(contentLeft.LeftColumnSplitter.X + 1.0f, 100.0f) == EditorDockSlot::None))
+        ++failures;
+
+    if (!Check("details moves below content", leftPlacement.Move(EditorDockPanel::Details, EditorDockSlot::LeftBottom)))
+        ++failures;
+    const auto stackedLeft = LimenEditor::CalculateEditorUILayout(1600.0f, 900.0f, true, false, {}, leftPlacement);
+    if (!Check("two left panels get a vertical stack splitter",
+               stackedLeft.LeftStackSplitter.Width > 0.0f && stackedLeft.DetailsSplitter.Width == 0.0f &&
+               stackedLeft.GetDockSlotPanel(EditorDockSlot::LeftTop) == EditorDockPanel::Content &&
+               stackedLeft.GetDockSlotPanel(EditorDockSlot::LeftBottom) == EditorDockPanel::Details))
+        ++failures;
+
+    auto onlySidePanels = leftPlacement;
+    if (!Check("scene can move into a vacant right slot",
+               onlySidePanels.Move(EditorDockPanel::Scene, EditorDockSlot::RightBottom)))
+        ++failures;
+    const auto emptyMain = LimenEditor::CalculateEditorUILayout(1600.0f, 900.0f, true, false, {}, onlySidePanels);
+    if (!Check("vacant tray overlay takes priority over the empty main slot",
+               emptyMain.FindDockSlotAt(800.0f, emptyMain.Status.Y - 20.0f) == EditorDockSlot::Tray &&
+               emptyMain.FindDockSlotAt(800.0f, 500.0f) == EditorDockSlot::Main))
+        ++failures;
+
+    EditorDockSizing sizing;
+    LimenEditor::ResizeEditorDock(sizing, stackedLeft, EditorDockSplitter::LeftColumn,
+                                 stackedLeft.LeftColumnSplitter.X, stackedLeft.LeftColumnSplitter.Y);
+    if (!CheckNear("clicking a column splitter preserves automatic width", sizing.LeftColumnWidth, 0.0f))
+        ++failures;
+    LimenEditor::ResizeEditorDock(sizing, stackedLeft, EditorDockSplitter::LeftColumn,
+                                 stackedLeft.LeftColumnSplitter.X + 100.0f, stackedLeft.LeftColumnSplitter.Y);
+    auto resized = LimenEditor::CalculateEditorUILayout(1600.0f, 900.0f, true, false, sizing, leftPlacement);
+    if (!CheckNear("left splitter widens content", resized.Content.Width, stackedLeft.Content.Width + 100.0f) ||
+        !CheckNear("left splitter shifts the scene into the remaining space", resized.Center.X,
+                   stackedLeft.Center.X + 100.0f) ||
+        !CheckNear("left splitter keeps the right column", resized.Outliner.Width, stackedLeft.Outliner.Width))
+        ++failures;
+
+    LimenEditor::ResizeEditorDock(sizing, resized, EditorDockSplitter::RightColumn,
+                                 resized.RightColumnSplitter.X + 80.0f, resized.RightColumnSplitter.Y);
+    LimenEditor::ResizeEditorDock(sizing, resized, EditorDockSplitter::LeftStack,
+                                 resized.LeftStackSplitter.X, resized.LeftStackSplitter.Y - 120.0f);
+    resized = LimenEditor::CalculateEditorUILayout(1600.0f, 900.0f, true, false, sizing, leftPlacement);
+    if (!CheckNear("right splitter changes only the requested column width", resized.Outliner.Width,
+                   stackedLeft.Outliner.Width - 80.0f) ||
+        !CheckNear("left stack splitter changes content height", resized.Content.Height,
+                   stackedLeft.Content.Height - 120.0f) ||
+        !CheckNear("right splitter preserves chosen left width", resized.Content.Width,
+                   stackedLeft.Content.Width + 100.0f))
+        ++failures;
+
+    LimenEditor::ResizeEditorDock(sizing, resized, EditorDockSplitter::LeftColumn, 10000.0f, 100.0f);
+    const auto clampedLeft = LimenEditor::CalculateEditorUILayout(1600.0f, 900.0f, true, false, sizing, leftPlacement);
+    if (!CheckNear("column resize preserves minimum scene width", clampedLeft.Center.Width, 400.0f) ||
+        !CheckNear("column resize stops before compressing other column", clampedLeft.Outliner.Width, resized.Outliner.Width))
+        ++failures;
+
+    const auto noContentLeft = LimenEditor::CalculateEditorUILayout(1600.0f, 900.0f, false, false, {}, leftPlacement);
+    const auto compactLeft = LimenEditor::CalculateEditorUILayout(680.0f, 900.0f, true, false, {}, leftPlacement);
+    const auto expandedLeft = LimenEditor::CalculateEditorUILayout(1600.0f, 900.0f, true, true, {}, leftPlacement);
+    if (!Check("closing left content keeps details and its column",
+               noContentLeft.Content.Width == 0.0f && noContentLeft.Inspector.Width == stackedLeft.Inspector.Width &&
+               noContentLeft.LeftStackSplitter.Height == 0.0f) ||
+        !Check("compact layout preserves scene and suppresses temporary targets",
+               compactLeft.Center.Width >= 400.0f && !compactLeft.DockingEnabled) ||
+        !Check("expand does not rewrite stored left placements",
+               expandedLeft.Center.Width == 1600.0f && leftPlacement[4] == EditorDockPanel::Content &&
+               leftPlacement[5] == EditorDockPanel::Details))
+        ++failures;
+
+    EditorDockSizing verticalSizing;
+    LimenEditor::ResizeEditorDock(verticalSizing, normal, EditorDockSplitter::RightStack,
+                                 normal.DetailsSplitter.X, normal.DetailsSplitter.Y + 40.0f);
+    LimenEditor::ResizeEditorDock(verticalSizing, normal, EditorDockSplitter::Tray,
+                                 normal.ContentSplitter.X, normal.ContentSplitter.Y - 30.0f);
+    const auto tallerSlots = LimenEditor::CalculateEditorUILayout(1600.0f, 900.0f, true, false, verticalSizing);
+    if (!CheckNear("right stack follows the dragged Y", tallerSlots.DetailsSplitter.Y, normal.DetailsSplitter.Y + 40.0f) ||
+        !CheckNear("tray divider grows the bottom slot", tallerSlots.Content.Height, normal.Content.Height + 30.0f))
         ++failures;
 
     LimenEditor::EditorDockPlacement sceneInTray;

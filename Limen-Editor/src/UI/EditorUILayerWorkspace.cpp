@@ -122,8 +122,8 @@ namespace LimenEditor
     {
         return CalculateEditorUILayout(static_cast<float>(window.GetWindowWidth()),
                                        static_cast<float>(window.GetWindowHeight()),
-                                       m_ContentHeightRatio, m_Session && m_ContentDrawerOpen, m_ViewportExpanded,
-                                       m_DetailsSplitRatio, m_DockPlacement);
+                                       m_Session && m_ContentDrawerOpen, m_ViewportExpanded,
+                                       m_DockSizing, m_DockPlacement);
     }
 
     void EditorUILayer::OnUIRender(Limen::Window &window)
@@ -161,8 +161,12 @@ namespace LimenEditor
                                 GetDockBody(layout, EditorDockPanel::Outliner));
             }
             if (layout.Inspector.Width > 0.0f && layout.Inspector.Height > 0.0f)
+            {
+                // 模型与属性栏消费同一次拖动采样。Details 只在本次绘制中借用候选值。
+                const auto *preview = m_ViewportPanel.TryGetTransformPreview(m_Session->GetSelectedObjectID());
                 m_DetailsPanel.Draw(*m_Session, window, m_UIRenderer, *m_FontAtlas, m_Theme,
-                                    GetDockBody(layout, EditorDockPanel::Details));
+                                    GetDockBody(layout, EditorDockPanel::Details), preview);
+            }
             else
             {
                 m_DetailsPanel.CancelEdit();
@@ -175,15 +179,13 @@ namespace LimenEditor
                 m_ContentBrowser.ResetLayout();
         }
 
-        if (layout.DetailsSplitter.Width > 0.0f)
-            fill({layout.DetailsSplitter.X, layout.Top.Height, 1.0f, layout.Status.Y - layout.Top.Height},
-                 m_Theme.PanelBorder);
-
         const auto [x, y] = Limen::Input::GetMousePos();
-        const bool resizing = m_IsDraggingContentSplitter || layout.ContentSplitter.Contains(x, y);
-        fill(layout.ContentSplitter, resizing ? m_Theme.SelectionAccent : m_Theme.Splitter);
-        const bool resizingDetails = m_IsDraggingDetailsSplitter || layout.DetailsSplitter.Contains(x, y);
-        fill(layout.DetailsSplitter, resizingDetails ? m_Theme.SelectionAccent : m_Theme.Splitter);
+        for (const auto splitter : kEditorDockSplitters)
+        {
+            const auto rect = layout.GetDockSplitterRect(splitter);
+            const bool active = m_DockResize.Splitter == splitter || rect.Contains(x, y);
+            fill(rect, active ? m_Theme.SelectionAccent : m_Theme.Splitter);
+        }
 
         DrawWorkspaceStatusBar(window, layout.Status);
         DrawPanelDockControls(window);
@@ -217,21 +219,40 @@ namespace LimenEditor
 
         if (!m_PanelDrag.Moved)
             return;
-        const auto target = m_WorkspaceLayout.FindDockPanelAt(x, y);
-        if (target == EditorDockPanel::None || target == m_PanelDrag.Source)
-            return;
+        const auto target = m_WorkspaceLayout.FindDockSlotAt(x, y);
+        for (const auto slot : kEditorDockSlots)
+        {
+            const auto panel = m_WorkspaceLayout.GetDockSlotPanel(slot);
+            const bool vacant = panel == EditorDockPanel::None;
+            const bool hovered = slot == target && panel != m_PanelDrag.Source;
+            if (!vacant && !hovered)
+                continue;
 
-        // 预览只覆盖当前目标，松手后才交换两个槽位。
-        const auto rect = m_WorkspaceLayout.GetDockPanelRect(target);
-        auto overlay = m_Theme.SelectionAccent;
-        overlay.a = 0.10f;
-        m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y}, {rect.Width, rect.Height}, overlay);
-        constexpr float border = 2.0f;
-        const auto accent = m_Theme.SelectionAccent;
-        m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y}, {rect.Width, border}, accent);
-        m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y + rect.Height - border}, {rect.Width, border}, accent);
-        m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y}, {border, rect.Height}, accent);
-        m_UIRenderer.DrawSolidRect(window, {rect.X + rect.Width - border, rect.Y}, {border, rect.Height}, accent);
+            // 空槽只在拖动中显示。左侧尚未占用时使用边缘预览，松手才展开布局。
+            const auto rect = m_WorkspaceLayout.GetDockDropRect(slot);
+            if (rect.Width <= 0.0f || rect.Height <= 0.0f)
+                continue;
+            auto overlay = m_Theme.SelectionAccent;
+            overlay.a = hovered ? 0.16f : 0.06f;
+            m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y}, {rect.Width, rect.Height}, overlay);
+
+            const float border = hovered ? 2.0f : 1.0f;
+            const auto accent = hovered ? m_Theme.SelectionAccent : m_Theme.TextMuted;
+            m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y}, {rect.Width, border}, accent);
+            m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y + rect.Height - border}, {rect.Width, border}, accent);
+            m_UIRenderer.DrawSolidRect(window, {rect.X, rect.Y}, {border, rect.Height}, accent);
+            m_UIRenderer.DrawSolidRect(window, {rect.X + rect.Width - border, rect.Y}, {border, rect.Height}, accent);
+
+            if (vacant && m_FontAtlas && m_FontAtlas->IsBuilt() && rect.Width > 30.0f)
+            {
+                const auto &font = *m_FontAtlas;
+                const float labelY = rect.Y + (rect.Height - font.GetLineHeight()) * 0.5f;
+                const bool left = slot == EditorDockSlot::LeftTop || slot == EditorDockSlot::LeftBottom;
+                SidePanelDrawing::DrawText(window, m_UIRenderer, font, {rect.X + 8.0f, labelY},
+                                           m_Theme.TextPrimary, rect.Width - 16.0f,
+                                           left ? "Dock left" : "Dock here");
+            }
+        }
     }
 
     void EditorUILayer::DrawWorkspaceHeader(const Limen::Window &window, const UIRect &top)
@@ -424,6 +445,21 @@ namespace LimenEditor
 
     bool EditorUILayer::HandleWorkspaceClick(const float x, const float y)
     {
+        const auto splitter = m_WorkspaceLayout.FindDockSplitterAt(x, y);
+        if (splitter != EditorDockSplitter::None)
+        {
+            // 竖直分隔条可能贴着面板标题，分隔条优先捕获鼠标。
+            const auto rect = m_WorkspaceLayout.GetDockSplitterRect(splitter);
+            m_ViewportPanel.CancelNavigation();
+            m_DockResize = {
+                .Splitter = splitter,
+                .GrabOffset = {x - rect.X, y - rect.Y},
+                .Before = m_DockSizing,
+                .StartLayout = m_WorkspaceLayout
+            };
+            return true;
+        }
+
         for (const auto panel : kEditorDockPanels)
         {
             if (!GetDockGrip(m_WorkspaceLayout, panel).Contains(x, y))
@@ -450,49 +486,70 @@ namespace LimenEditor
             if (!m_ViewportPanel.FrameSelection(*m_Session))
                 ShowStatus("Could not frame the selection.", EditorStatusKind::Info);
         }
-        else if (m_WorkspaceLayout.ContentSplitter.Contains(x, y))
-            m_IsDraggingContentSplitter = true;
-        else if (m_WorkspaceLayout.DetailsSplitter.Contains(x, y))
-            m_IsDraggingDetailsSplitter = true;
         else
             return false;
         return true;
     }
 
-    bool EditorUILayer::HandlePanelDockEvent(Limen::Event &event)
+    bool EditorUILayer::HandleWorkspaceDragEvent(Limen::Event &event)
     {
-        if (m_PanelDrag.Source == EditorDockPanel::None)
+        const bool resizing = m_DockResize.Splitter != EditorDockSplitter::None;
+        if (!resizing && m_PanelDrag.Source == EditorDockPanel::None)
             return false;
 
-        Limen::EventDispatcher dispatcher(event);
-        dispatcher.Dispatch<Limen::MouseMovedEvent>([this](const Limen::MouseMovedEvent &move)
+        const auto resizeAt = [this](const float x, const float y)
         {
+            // 每次从按下时的布局求解。鼠标原路拖回时也能恢复自动尺寸和初始比例。
+            // 多个移动事件只更新尺寸设置，视口目标在下一帧统一调整。
+            m_DockSizing = m_DockResize.Before;
+            ResizeEditorDock(m_DockSizing, m_DockResize.StartLayout, m_DockResize.Splitter,
+                             x - m_DockResize.GrabOffset.x, y - m_DockResize.GrabOffset.y);
+        };
+
+        Limen::EventDispatcher dispatcher(event);
+        dispatcher.Dispatch<Limen::MouseMovedEvent>([this, resizing, &resizeAt](const Limen::MouseMovedEvent &move)
+        {
+            if (resizing)
+            {
+                resizeAt(move.GetX(), move.GetY());
+                return true;
+            }
             const auto delta = glm::vec2{move.GetX(), move.GetY()} - m_PanelDrag.PressPosition;
             m_PanelDrag.Moved |= glm::dot(delta, delta) >= kDockPressDistance * kDockPressDistance;
             return true;
         });
-        dispatcher.Dispatch<Limen::MouseButtonReleasedEvent>([this](const Limen::MouseButtonReleasedEvent &release)
+        dispatcher.Dispatch<Limen::MouseButtonReleasedEvent>(
+            [this, resizing, &resizeAt](const Limen::MouseButtonReleasedEvent &release)
         {
             if (release.GetButton() != Limen::MouseButton::Left)
                 return true;
 
-            const auto drag = std::exchange(m_PanelDrag, {});
             const auto [x, y] = Limen::Input::GetMousePos();
-            const auto target = m_WorkspaceLayout.FindDockPanelAt(x, y);
-            if (drag.Moved && m_DockPlacement.Swap(drag.Source, target))
+            if (resizing)
             {
-                // 清除旧槽位命中数据，下一帧用新的布局重建。
+                resizeAt(x, y);
                 ResetWorkspaceHitAreas();
+                return true;
             }
+
+            const auto drag = std::exchange(m_PanelDrag, {});
+            const auto target = m_WorkspaceLayout.FindDockSlotAt(x, y);
+            // 向空槽放置时展开相应布局，向已占用的槽放置时交换两个面板。
+            if (drag.Moved && target != EditorDockSlot::None &&
+                m_WorkspaceLayout.GetDockSlotPanel(target) != drag.Source &&
+                m_DockPlacement.Move(drag.Source, target))
+                ResetWorkspaceHitAreas();
             return true;
         });
         dispatcher.Dispatch<Limen::MouseButtonPressedEvent>([](const Limen::MouseButtonPressedEvent &) { return true; });
         dispatcher.Dispatch<Limen::MouseScrolledEvent>([](const Limen::MouseScrolledEvent &) { return true; });
-        dispatcher.Dispatch<Limen::KeyPressedEvent>([this](const Limen::KeyPressedEvent &key)
+        dispatcher.Dispatch<Limen::KeyPressedEvent>([this, resizing](const Limen::KeyPressedEvent &key)
         {
             if (key.GetKeyCode() != Limen::KeyCode::Escape)
                 return false;
-            m_PanelDrag = {};
+            if (resizing)
+                m_DockSizing = m_DockResize.Before;
+            ResetWorkspaceHitAreas();
             return true;
         });
         return event.IsHandled();
@@ -539,6 +596,7 @@ namespace LimenEditor
     {
         m_WorkspaceLayout = {};
         m_PanelDrag = {};
+        m_DockResize = {};
         m_GizmoModeRects.fill({});
         m_ContentToggleRect = {};
         m_FrameSelectionRect = {};
@@ -559,8 +617,6 @@ namespace LimenEditor
         {
             m_ContentDrawerOpen = !m_ContentDrawerOpen;
         }
-        m_IsDraggingContentSplitter = false;
-        m_IsDraggingDetailsSplitter = false;
         m_ViewportPanel.CancelNavigation();
         ResetWorkspaceHitAreas();
     }
@@ -568,32 +624,8 @@ namespace LimenEditor
     void EditorUILayer::ToggleExpandedViewport()
     {
         m_ViewportExpanded = !m_ViewportExpanded;
-        m_IsDraggingContentSplitter = false;
-        m_IsDraggingDetailsSplitter = false;
         m_ViewportPanel.CancelNavigation();
         ResetWorkspaceHitAreas();
-    }
-
-    void EditorUILayer::ResizeContentDrawer(const float mouseY)
-    {
-        const auto layout = CalculateWorkspaceLayout(Limen::Application::GetApp().GetWindow());
-        const float splitterHeight = layout.ContentSplitter.Height;
-        const float availableHeight = layout.Status.Y - layout.Top.Height - splitterHeight;
-        if (splitterHeight > 0.0f && availableHeight > 0.0f && std::isfinite(mouseY))
-        {
-            // 释放位置决定抽屉顶边，按住期间继续使用已有视口尺寸。
-            m_ContentHeightRatio = std::clamp((layout.Status.Y - mouseY - splitterHeight) / availableHeight,
-                                              0.0f, 1.0f);
-        }
-    }
-
-    void EditorUILayer::ResizeDetailsDock(const float mouseY)
-    {
-        const auto layout = CalculateWorkspaceLayout(Limen::Application::GetApp().GetWindow());
-        // 比例按右侧物理列计算，面板换位后仍只调整两个槽位的高度。
-        const float height = layout.Status.Y - layout.Top.Height - layout.DetailsSplitter.Height;
-        if (layout.DetailsSplitter.Height > 0.0f && height > 0.0f && std::isfinite(mouseY))
-            m_DetailsSplitRatio = std::clamp((mouseY - layout.Top.Height) / height, 0.0f, 1.0f);
     }
 
     void EditorUILayer::DrawAssetDragPreview(const Limen::Window &window) const

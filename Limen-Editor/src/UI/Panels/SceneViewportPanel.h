@@ -90,6 +90,10 @@ namespace LimenEditor
         // 取消拖动候选；下一帧按已提交的 TRS 绘制。返回是否取消了一次拖动。
         bool CancelTransformGizmo() noexcept;
 
+        // Details 可在同一帧借用对应对象的拖动候选。返回值在视口状态更新前有效。
+        // 没有活动拖动或对象身份不同，则返回 nullptr。
+        [[nodiscard]] const Limen::SceneTransform *TryGetTransformPreview(Limen::SceneObjectID object) const noexcept;
+
         // 用窗口逻辑坐标 x、y 构造射线，拾取最近命中的对象并更新 session 的选择。
         // toggle 为 true 时切换命中对象的选择状态，普通点击空白时清空选择。
         // 返回 true 表示拾取操作已处理，包括射线穿过空白的情况。
@@ -167,7 +171,7 @@ namespace LimenEditor
             GizmoAxis Axis = GizmoAxis::None;  // 锁定高亮，缩放时也确定要修改的局部分量。
             GizmoMode Mode = GizmoMode::Translate; // 当前是移动、旋转还是放缩
             Limen::SceneTransform Before{};  // 按下时的 TRS，作为每一次采样的基准。
-            Limen::SceneTransform Preview{}; // 仅在同步场景渲染中临时应用。
+            Limen::SceneTransform Preview{}; // 场景渲染和 Details 显示使用同一份拖动候选。
             glm::vec3 WorldAxis{0.0f};       // 世界方向，缩放轴由局部坐标系旋转而来。
             float HandleWorldLength = 0.0f;  // 按下时的手柄长度，作为缩放灵敏度基准。
             float StartAxisPosition = 0.0f;  // 按下时的轴参数，单位为世界单位。

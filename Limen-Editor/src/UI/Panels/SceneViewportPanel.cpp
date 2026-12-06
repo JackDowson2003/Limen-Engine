@@ -194,6 +194,15 @@ namespace LimenEditor
         return true;
     }
 
+    const Limen::SceneTransform *SceneViewportPanel::TryGetTransformPreview(
+        const Limen::SceneObjectID object) const noexcept
+    {
+        if (!object.isValid() || m_GizmoDrag.Object != object)
+            return nullptr;
+
+        return &m_GizmoDrag.Preview;
+    }
+
     bool SceneViewportPanel::TryBeginTransformGizmo(const EditorSession &session, float x, float y)
     {
         if (m_GizmoDrag.Object.isValid())
@@ -258,8 +267,8 @@ namespace LimenEditor
             return gizmo;
 
         const auto object = session.GetSelectedObjectID();
-        if (m_GizmoDrag.Object == object)
-            transform = m_GizmoDrag.Preview;
+        if (const auto *preview = TryGetTransformPreview(object))
+            transform = *preview;
 
         const auto &camera = m_CameraController->GetCamera();
         const auto &viewProjection = camera.GetViewProjectionMatrix();

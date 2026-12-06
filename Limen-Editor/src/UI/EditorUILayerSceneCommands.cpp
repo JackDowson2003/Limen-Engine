@@ -222,8 +222,8 @@ namespace LimenEditor
         m_ViewportPanel.CancelNavigation();
         static_cast<void>(m_ContentBrowser.EndDrag());
         ResetDragPreview();
-        m_IsDraggingContentSplitter = false;
-        m_IsDraggingDetailsSplitter = false;
+        m_PanelDrag = {};
+        m_DockResize = {};
         return true;
     }
 

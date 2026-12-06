@@ -1,4 +1,7 @@
-#include "Project/EditorStartupScene.h"
+//
+// Created by chenlong on 2026/12/6.
+//
+#include "Limen/Project/ProjectStartupScene.h"
 
 #include <fstream>
 #include <string>
@@ -26,16 +29,16 @@ namespace
     }
 }
 
-namespace LimenEditor
+namespace Limen
 {
-    bool TryResolveEditorStartupScene(
-        const Limen::ProjectConfiguration &project,
-        const Limen::AssetRegistry &registry,
+    bool TryResolveProjectStartupScene(
+        const ProjectConfiguration &project,
+        const AssetRegistry &registry,
         std::filesystem::path &output,
-        Limen::ProjectConfigurationError &error)
+        ProjectConfigurationError &error)
     {
         namespace fs = std::filesystem;
-        using Code = Limen::ProjectConfigurationErrorCode;
+        using Code = ProjectConfigurationErrorCode;
 
         constexpr auto sceneKey = "startup_scene_asset_id";
         constexpr auto fullSceneKey = "game.startup_scene_asset_id";
@@ -47,8 +50,8 @@ namespace LimenEditor
             error = {
                 .Code = code,
                 .File = configFile,
-                .Key = Limen::LString(key),
-                .Message = Limen::LString(message)
+                .Key = LString(key),
+                .Message = LString(message)
             };
             return false;
         };
@@ -111,15 +114,15 @@ namespace LimenEditor
             if (!game.contains(sceneKey))
                 return noStartupScene();
 
-            Limen::AssetID id;
+            AssetID id;
             const auto &sceneValue = game.at(sceneKey);
-            if (!sceneValue.is_string() || !Limen::TryParseAssetID(sceneValue.as_string(), id))
+            if (!sceneValue.is_string() || !TryParseAssetID(sceneValue.as_string(), id))
                 return fail(Code::InvalidField, fullSceneKey, "启动场景必须是有效的非零 AssetID 字符串");
 
-            Limen::AssetRecord record;
+            AssetRecord record;
             if (!registry.TryFind(id, record))
                 return fail(Code::InvalidField, fullSceneKey, "启动场景 AssetID 未在项目资产注册表中登记");
-            if (record.Status != Limen::AssetRecordStatus::Present)
+            if (record.Status != AssetRecordStatus::Present)
                 return fail(Code::FileAccess, fullSceneKey, "启动场景资产文件不存在");
 
             // 注册表已经验证了逻辑路径，按 UTF-8 解释后拼至已规范化的资产根。

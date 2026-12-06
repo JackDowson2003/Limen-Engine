@@ -3,8 +3,8 @@
 //
 #include "Limen.h"
 #include "Limen/Asset/AssetRegistry.h"
+#include "Limen/Project/ProjectStartupScene.h"
 #include "Project/EditorSession.h"
-#include "Project/EditorStartupScene.h"
 #include "UI/EditorUILayer.h"
 #include "UI/EditorNativeMenu.h"
 #include "UI/EditorSceneDialogs.h"
@@ -125,7 +125,7 @@ Limen::Application *Limen::CreateApplication(int argc, char **argv)
 
     // 在创建窗口前解析启动场景 ID；实际场景加载等图形 Context 就绪之后执行。
     if (!hasSceneArgument &&
-        !LimenEditor::TryResolveEditorStartupScene(pc, *registry, scenePath, error))
+        !TryResolveProjectStartupScene(pc, *registry, scenePath, error))
     {
         LM_ERROR("解析项目启动场景失败: file='{}', key='{}', reason='{}'",
                  error.File.string(), error.Key, error.Message);

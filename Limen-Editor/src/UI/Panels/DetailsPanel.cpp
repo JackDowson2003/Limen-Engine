@@ -103,7 +103,8 @@ namespace LimenEditor
         const EditorUIRenderer &renderer,
         const Limen::FontAtlas &fontAtlas,
         const EditorTheme &theme,
-        const UIRect &rect)
+        const UIRect &rect,
+        const Limen::SceneTransform *preview)
     {
         ResetHitAreas();
         if (IsEditing() && m_EditingObject != session.GetSelectedObjectID())
@@ -203,6 +204,8 @@ namespace LimenEditor
             Limen::SceneTransform transform;
             if (session.TryGetSelectedObjectTransform(transform))
             {
+                // 拖动中显示视口已渲染的候选 TRS。当前输入框优先显示草稿，提交仍通过会话。
+                const auto &displayTransform = preview ? *preview : transform;
                 constexpr Limen::LStaticArray<std::string_view, kDetailsTransformAxisCount> axisNames{"X", "Y", "Z"};
                 const Limen::LStaticArray<glm::vec4, kDetailsTransformAxisCount> axisColors{
                     glm::vec4{0.96f, 0.63f, 0.60f, 1.0f},
@@ -231,7 +234,7 @@ namespace LimenEditor
                     // 裁掉的输入框不注册命中范围，避免点击不可见的控件。
                     if (fieldWidth > 30.0f && fieldsY + fieldHeight <= rect.Y + rect.Height)
                     {
-                        const glm::dvec3 values = GetDetailsTransformValues(field, transform);
+                        const glm::dvec3 values = GetDetailsTransformValues(field, displayTransform);
                         const auto rowStart = static_cast<std::size_t>(field) * kDetailsTransformAxisCount;
                         for (std::size_t axis = 0; axis < kDetailsTransformAxisCount; ++axis)
                         {
